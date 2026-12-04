@@ -1,0 +1,24 @@
+[package]
+name = "outis-peer"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Outis peer: wallet-delegated device, direct when it can be, mailbox when it cannot"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+futures.workspace = true
+libp2p.workspace = true
+outis-core.workspace = true
+x25519-dalek.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+alloy-signer.workspace = true
+alloy-signer-local.workspace = true
+outis-relay = { path = "../outis-relay" }
+tempfile.workspace = true

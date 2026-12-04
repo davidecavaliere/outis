@@ -1,0 +1,245 @@
+# Outis — design brief
+
+Οὖτις, "Nobody": the name Odysseus gave the Cyclops so he could not be named or
+traced. A messenger with no user identifiers, recoverable from a seed phrase.
+
+Carried over from a dotfiles session on 2026-12-04. Nothing is built yet; this
+is the argument, not a spec. Decisions from the second session are at the end.
+
+## How it started
+
+Looking for a terminal WhatsApp client. `nchat` is the only maintained one
+(AUR `nchat-bin`, upstream d99kris/nchat) and it cannot send voice notes —
+no TUI can, because the protocol libraries can upload an opus file but nobody
+wires up a recorder. That was the trigger, not the goal.
+
+The throwaway version of that project would be Bun + `@opentui/core` (the SST /
+opencode TUI library, Zig core over Bun FFI) + `baileys` for WhatsApp. Both
+packages were published 2026-12-03, so the stack is live. Voice notes are
+~30 lines: `pw-record` → opus → `audioMessage` with `ptt: true`. The hard part
+is not the UI, it is being a persistent multi-device client — auth state across
+restarts, history sync on pairing, decryption of messages that arrived while
+offline, media keys, and the re-pair dance when WhatsApp drops the session.
+That is where whatscli and friends rot. Noted here only as the fallback.
+
+## The actual problem
+
+The crypto has been solved for a decade. What is unsolved: **you have to be
+reachable while your laptop is shut, and whoever holds that queue learns who
+talks to whom and when.**
+
+- Signal: centralized despite caring, for exactly this reason.
+- Matrix: federated, but homeservers see the social graph.
+- Briar: pure P2P, so it only works when both parties are online.
+- SimpleX: the only one attacking it at the root.
+
+## What SimpleX gets right
+
+The address is not a person, it is a mailbox — two per contact, one per
+direction, hence *simplex*.
+
+1. My client creates a queue on a relay.
+2. It hands you, out of band (link / QR), the queue address plus the key
+   authorised to **write** to it.
+3. I keep the key authorised to **read**.
+
+The relay never sees an account, a registration or a username: one anonymous
+party pushes bytes into a slot, a different anonymous party drains it, with
+separate credentials per side so it cannot tell the two are one conversation.
+The reply rides a second queue, usually on a different operator, so no single
+server holds both halves. Double ratchet on top (post-quantum hybrid KEM),
+rotatable queues, optional second hop so the relay does not learn your IP.
+
+Haskell core (`simplexmq`, AGPL). Self-host with `smp-server` + `xftp-server`
+for files; `--store-log` or every queue is lost on restart.
+
+**The price:** nothing is discoverable, so every connection is an out-of-band
+invite; groups are built from pairwise connections rather than a real multicast
+primitive; multi-device has always been the weak spot. And — the opening for
+this project — **there is no key recovery at all. Device dies, every contact
+dies with it.**
+
+## What microgamma already provides
+
+From the libp2p discovery-node work. Half ports cleanly:
+
+- Noise, AutoNAT, DCUtR hole punching, circuit relay v2.
+- Relay v2 is already the "always-on third party" shape. It relays live rather
+  than storing, so **a store-and-forward mailbox protocol on top is the missing
+  piece.**
+
+Half has to be thrown away:
+
+- Kademlia needs a stable PeerId to route to, and a stable PeerId *is* the
+  metadata leak — a permanent identifier anyone can watch for liveness and
+  correlate. DHT discovery is not fixable here; it is the thing being avoided.
+
+## The wallet idea, and its strong form
+
+Naive version — "my wallet address is my handle" — is the **worst** possible
+privacy, and has been shipped three times anyway:
+
+- **XMTP** — wallet signs once to create an identity, then a device key does the
+  messaging; MLS; 60-day relay retention; run by Ephemera, decentralizing to
+  independent nodes. Its own docs only claim social-graph protection for MLS
+  Welcome messages, which is where the seam is.
+- **Nostr** — identity *is* a raw secp256k1 pubkey.
+- **Status / Waku**.
+
+All three hit the same wall: a wallet address is a permanently published
+identifier **with a transaction graph already attached**. Using it as a handle
+makes you discoverable *and* makes your messaging correlatable with everything
+you have ever signed.
+
+**The strong version is the HD part, not the address part:**
+
+- A hardened BIP-32 branch, **a fresh key per contact**. Structurally identical
+  to SimpleX's per-contact queue, but deterministic.
+- Therefore recoverable: twelve words rebuild every contact. This is precisely
+  what SimpleX cannot do, and the reason to build rather than adopt.
+- Discovery does not have to come back with it: **stealth addresses
+  (ERC-5564)** let a sender derive a one-time, unlinkable address from a
+  published meta-address — a lookup-able handle whose uses cannot be tied to
+  each other or to you.
+
+So: SimpleX's unlinkability + seed-phrase recovery + a publishable handle,
+on microgamma's existing transport.
+
+## Open questions for the next session
+
+- Mailbox protocol over circuit relay v2 — design it, or adopt SMP and run
+  `smp-server`? (Adopting SMP gets an audited protocol and an existing relay
+  network; writing it keeps everything in the Rust/libp2p stack already owned.)
+- secp256k1 for both chain compatibility and ECDH, or ed25519/X25519 for the
+  messaging branch with secp256k1 only where a chain is actually touched?
+- Does a chain appear at all, or is "wallet" here purely the key-management and
+  recovery model, with no ledger anywhere?
+- Spam: per-message payment is the obvious lever if a chain is present, and the
+  obvious thing to avoid needing if it is not.
+- Groups — the part SimpleX does worst. MLS is the honest answer and XMTP
+  already proved it works over this shape.
+
+## Decisions — session 2, 2026-12-04
+
+### Stack
+
+- **Core: Rust + rust-libp2p**, one library owning keys, transport and ratchet
+  state. Every frontend is a thin shell over it (matrix-rust-sdk shape).
+- **Chain tooling: alloy** (`alloy-rs`, the viem equivalent; ethers-rs is
+  deprecated). `alloy-signer-local` with `mnemonic` for BIP-39/BIP-32, `k256`
+  for raw secp256k1/ECDH. ERC-5564 has no mature Rust crate — hand-roll on
+  `k256` if stealth addresses survive.
+- **Frontends: TUI + PWA only.** No native iOS/Android planned; the web app is
+  the long-term client, as microgamma is.
+  - PWA: core compiled to wasm (wasm-bindgen; rust-libp2p runs in-browser over
+    WebRTC / WebTransport).
+  - TUI: **OpenTUI** (anomalyco/opentui, formerly sst/opentui; Zig core with a
+    C ABI). It ships Rust crates (`packages/rust`: TUI framework, C ABI
+    bindings, SSH serving) alongside the TS/React/Solid bindings, so the TUI
+    can link the Rust core directly — no napi-rs/FFI bridge. Bun + TS remains
+    the alternative if the Rust crates prove immature; that path needs a
+    native binding (the wasm build's browser transports need web APIs Bun
+    lacks). Agent skill: `npx skills add https://opentui.com --skill opentui`.
+
+### Signing
+
+- The wallet never signs per message. Ratchet AEAD authenticates messages;
+  queue/mailbox credentials are per-contact keys derived locally.
+- **Decided (later in session 2): delegation, not signature-as-seed.** Each
+  machine generates its own libp2p key; the wallet signs, once per device, an
+  EIP-191 statement "PeerId X acts for 0xABC". Peers ecrecover it (alloy's
+  `recover_address_from_msg`, the viem `recoverMessageAddress` equivalent) —
+  the-table's challenge/verify login, minus the server. Lost device → sign a
+  new delegation. Signature-as-seed rejected: needs RFC 6979 determinism that
+  smart/MPC wallets do not guarantee, and the signature *is* the identity.
+  Mnemonic / BIP-32 derivation dropped.
+- **The wallet vouches for keys; it does not encrypt.** Wallets expose no
+  decryption/ECDH (MetaMask deprecated `eth_decrypt`, hardware wallets never
+  had it), and it would mean a prompt per message read. Each device gets an
+  X25519 key covered by its delegation; senders encrypt to every device of the
+  recipient.
+
+### Delivery
+
+- **Messages never go on chain.** Considered and rejected: even encrypted, every
+  send is a public, permanent envelope (payer, recipient, time, size), funding a
+  fresh sender address links it back, and archived ciphertext is attackable
+  forever.
+- Both online → direct libp2p (direct dial, DCUtR, circuit relay v2, WebRTC).
+- Sender offline → queue locally, flush on reconnect.
+- **The only real gap: the two parties never online at the same time.** This
+  is the common case — mobile OSes suspend sockets, and a PWA has no
+  connection once its tab closes (service workers are killed, Periodic
+  Background Sync is Chromium-only). So the store-and-forward mailbox is the
+  primary path for the PWA, not a fallback.
+- PWA wake-up is Web Push, which routes through Google/Apple push servers and
+  leaks timing: the payload is an opaque "check your mailbox" ping, nothing
+  else.
+
+### Identity and the chain's role
+
+- Threat model accepted: a dedicated wallet as identity, known to contacts —
+  phone-number / Telegram level, not SimpleX unlinkability. Content is
+  private; the relationship to the people who hold the contact is not.
+- The chain's job, if any, is **paying mailbox operators**, not carrying data:
+  per-message micropayments (payment channels, one on-chain open/close per
+  operator) price a message at network cost with no company in the middle,
+  and double as the spam lever.
+
+### Connections
+
+- Dial only on send; reuse an existing connection in either direction; close
+  after 60 s idle. First message rides the relay circuit, DCUtR upgrades to
+  direct, later messages skip the relay.
+
+### Finding relays
+
+- **Any relay:** a shipped bootstrap list, then relays gossip membership among
+  themselves — relays form a network for the *directory*, not for routing
+  messages. Alternative/complement: an on-chain registry contract where
+  operators stake and register, read by peers; fits the operator-payment chain.
+- **A recipient's relay:** the recipient publishes the relays their mailbox
+  lives on in a wallet-signed record alongside their device keys. A sender
+  resolves "where does 0xABC receive?" instead of searching the network.
+
+### Built so far (`/opt/dev/outis`, Cargo workspace)
+
+- `outis-core` — per-device ed25519 (libp2p) + X25519 (encryption) keys;
+  wallet `Delegation` (EIP-191) covering PeerId *and* encryption key;
+  `InboxRecord` (delegation + relay list, device-signed, self-authenticating);
+  `seal`/`open` (ephemeral X25519 → HKDF-SHA256 → ChaCha20-Poly1305); signed
+  `Letter` addressed to one device; wire types.
+- `outis-relay` — circuit relay v2, AutoNAT v2, identify/ping, TCP + QUIC, plus
+  `/outis/relay/0.1.0`: Publish / Lookup(address) / Deposit / Fetch / Ack.
+  File store (`records/`, `mailbox/<peer>/`), survives restarts; deposits only
+  for devices with a record here; 1000-envelope cap per device.
+- `outis-peer` — `delegate`, `whoami`, `run --relay`. Sends by **wallet
+  address**: lookup → seal per device → direct (`/outis/direct/0.1.0`, circuit
+  then DCUtR) → on failure, deposit in the device's mailbox. Fetches on
+  connect and every 30 s; one fetch in flight at a time.
+- Relay and peer are libraries (`outis_relay::spawn`, `outis_peer::spawn` →
+  `Handle` with `send` / `next_event`); the binaries are thin CLIs. The TUI
+  embeds the peer the same way.
+- Tests (`cargo test --workspace`): 18 unit in `outis-core` (delegation, seal,
+  record, letter), 8 unit on the relay store (newest-record rule, owner-only
+  fetch, ack path traversal, cap, restart persistence), 7 end-to-end in
+  `outis-peer/tests/e2e.rs` running a real relay and peers over loopback:
+  direct delivery, offline → mailbox → exactly once on return, relay holds
+  only ciphertext, mail survives a relay restart, every device of an address
+  receives, unknown address, mismatched delegation refused. The exactly-once
+  test was checked by reintroducing the double-fetch bug: it fails.
+
+### Still open
+
+- Relay-to-relay gossip of inbox records (lookup is home-relay only today);
+  relay list per device (single home relay today).
+- No forward secrecy (sealed per message); double ratchet.
+- Replay: a recipient does not dedupe letters it has already seen.
+- Payment-channel mechanism and which chain.
+- OpenTUI Rust crates vs Bun/TS for the TUI — check the Rust crates' maturity.
+- Curve split: settled in practice — secp256k1 only where the wallet signs;
+  ed25519 device keys for libp2p, X25519 for encryption.
+- The signed "where I receive" record: format, and where it is published
+  (relay directory, DHT-free lookup by address).
+- Relay gossip vs on-chain registry for relay discovery.
+- Groups (MLS).
