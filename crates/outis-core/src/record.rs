@@ -12,14 +12,24 @@ use libp2p::identity::Keypair;
 use libp2p::{Multiaddr, PeerId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Delegation, now, signed};
+use crate::{Delegation, signed};
 
 const DOMAIN: &str = "outis/inbox-record/v0";
+
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxRecord {
     pub delegation: Delegation,
     pub relays: Vec<String>,
+    /// Unix milliseconds. Relays keep the newest record per device, and a
+    /// device that restarts must be able to replace the record it published
+    /// a moment ago.
     pub issued_at: u64,
     pub public_key: Bytes,
     pub signature: Bytes,
@@ -34,7 +44,7 @@ struct Signed<'a> {
 
 impl InboxRecord {
     pub fn new(keypair: &Keypair, delegation: Delegation, relays: &[Multiaddr]) -> Result<Self> {
-        Self::issued_at(keypair, delegation, relays, now())
+        Self::issued_at(keypair, delegation, relays, now_millis())
     }
 
     /// `new` with an explicit timestamp — relays keep the newest record per
@@ -81,6 +91,21 @@ impl InboxRecord {
         self.delegation.address()
     }
 
+    /// Whether this record should replace `other` for the same device: newer
+    /// wins, and two different records issued in the same millisecond are ordered
+    /// by signature, so every relay settles on the same one and gossip
+    /// stops.
+    pub fn supersedes(&self, other: &InboxRecord) -> bool {
+        (self.issued_at, &self.signature) > (other.issued_at, &other.signature)
+    }
+
+    /// Whether the device keeps a mailbox on `relay`.
+    pub fn names_relay(&self, relay: &PeerId) -> bool {
+        self.relays().unwrap_or_default().iter().any(|addr| {
+            matches!(addr.iter().last(), Some(libp2p::multiaddr::Protocol::P2p(id)) if id == *relay)
+        })
+    }
+
     pub fn relays(&self) -> Result<Vec<Multiaddr>> {
         self.relays
             .iter()
@@ -122,6 +147,26 @@ mod tests {
         let (_, delegation) = delegated();
         let record = InboxRecord::new(&peer_keypair(), delegation, &[relay()]).unwrap();
         assert!(record.verify().is_err());
+    }
+
+    #[test]
+    fn names_only_the_relays_it_lists() {
+        let (keypair, delegation) = delegated();
+        let record = InboxRecord::new(&keypair, delegation, &[relay()]).unwrap();
+        let listed = "12D3KooWCa4Xz2rcWVjiZiwLbiX4RMtMHg2ci7GfSTUSbWqTbYVg".parse().unwrap();
+        assert!(record.names_relay(&listed));
+        assert!(!record.names_relay(&peer_keypair().public().to_peer_id()));
+    }
+
+    #[test]
+    fn same_second_records_have_one_winner() {
+        let (keypair, delegation) = delegated();
+        let a = InboxRecord::issued_at(&keypair, delegation.clone(), &[relay()], 10).unwrap();
+        let b = InboxRecord::issued_at(&keypair, delegation.clone(), &[], 10).unwrap();
+        assert_ne!(a.supersedes(&b), b.supersedes(&a));
+        assert!(!a.supersedes(&a));
+        let newer = InboxRecord::issued_at(&keypair, delegation, &[], 11).unwrap();
+        assert!(newer.supersedes(&a) && newer.supersedes(&b));
     }
 
     #[test]

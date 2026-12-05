@@ -36,9 +36,19 @@ sender's device inside the seal, so a relay cannot read it, forge it, or
 replay it to another device.
 
 **When the other side is offline, a relay holds it.** Each device publishes a
-signed inbox record naming the relay that keeps its mailbox. If a direct send
-fails, the sender leaves the sealed envelope there; the recipient drains it
-when it comes back. The relay stores files of ciphertext and never holds a key
+signed inbox record naming the relays that keep its mailbox — one or several.
+If a direct send fails, the sender leaves the sealed envelope on the first of
+them that takes it; the recipient drains every one when it comes back.
+
+**Relays share the directory, not the mail.** Relays mesh with each other from
+a bootstrap list and copy inbox records around, so you can be found from any
+relay while registered on yours. Relays catch up with each other by negentropy
+range-based set reconciliation (the protocol Nostr relays sync with, NIP-77):
+they compare fingerprints of ranges of records and transfer only the ones
+that differ, so a relay already in sync costs one round trip. Records are
+self-authenticating, so a relay checks each one instead of trusting the relay
+that passed it on. There is no
+DHT: nobody is asked to route a lookup for a stranger. The relay stores files of ciphertext and never holds a key
 that opens them.
 
 **You know what happened to a message.** Each message has an id signed into
@@ -70,9 +80,10 @@ profile with `--profile <name>` to talk to yourself.
 
 For contributors using stack-up and Docker, `/up` starts a relay behind
 Traefik at
-`relay.<worktree>.outis.localhost:8104` and **Bob**, an echo bot at
-`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. The TUI's default relay points
-there for the main checkout.
+`relay.<worktree>.outis.localhost:8104`, a second relay federated with it at
+`relay2.<worktree>.outis.localhost:8104`, and **Bob**, an echo bot at
+`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. The TUI's default relay is the first;
+`--relay` (repeatable) picks others.
 
 ## Layout
 
@@ -86,8 +97,9 @@ there for the main checkout.
 
 `cargo test --workspace` runs unit tests and in-process end-to-end tests: real
 relays and peers over loopback, covering direct delivery, offline → mailbox →
-exactly-once delivery, relay restarts, multi-device fan-out, receipts and
-reconnection.
+exactly-once delivery, relay restarts, multi-device fan-out, receipts,
+reconnection, and federated relays (lookup across relays, mail left on the
+recipient's relay, failover between a device's relays).
 
 ## Security model, honestly
 
@@ -108,14 +120,15 @@ What does not, yet:
 - **Your address is a stable handle.** Contacts who know it can correlate your
   activity; this is phone-number-level privacy, not anonymity. Stealth
   addresses (ERC-5564) are on the roadmap.
-- **Relays see the connection graph** of the peers using them.
+- **Relays see the connection graph** of the peers using them, and every
+  relay holds every inbox record: which devices act for an address, and
+  where they receive.
 - **No replay protection on the recipient side** beyond per-device addressing.
 - **Not audited.**
 
 ## Roadmap
 
-Relay-to-relay gossip of inbox records, several relays per device, a double
-ratchet, groups (MLS), a PWA built from the same core compiled to WebAssembly,
+Expiry for inbox records, a double ratchet, groups (MLS), a PWA built from the same core compiled to WebAssembly,
 and paying relay operators per message.
 
 The design argument, decisions and their reasons are in [BRIEF.md](BRIEF.md).

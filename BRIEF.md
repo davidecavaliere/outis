@@ -230,6 +230,24 @@ on microgamma's existing transport.
   receives, unknown address, mismatched delegation refused. The exactly-once
   test was checked by reintroducing the double-fetch bug: it fails.
 
+### Federated relays
+
+- `/outis/federation/0.2.0`: on connect a relay reconciles with the other by
+  negentropy (crate `negentropy`, MIT; NIP-77's protocol) over
+  (issued_at, SHA-256 of record JSON); it pushes what only it has and `Get`s
+  what only the other has. `Records` are pushed as they change. Relay
+  addresses ride along on every round. Each relay
+  meshes with every relay it learns of (cap 256, 8 addresses each), starting
+  from `--peer`; out-of-sync relays are retried every 10 s. Newest record
+  wins (`issued_at` in ms, ties broken by signature), so gossip converges.
+- A relay takes deposits only for devices whose record names it.
+- Peers take several relays (`--relay` repeatable): reserved and fetching on
+  each, one record naming all, `Offline` only when all are gone. Senders
+  look up on any relay and deposit on the first of the recipient's relays
+  that accepts.
+- Local stack runs `relay2` federated with `relay`; verified: a peer only on
+  relay2 reaches Bob on relay, and his echo comes back.
+
 ### Local network (stack-up: Docker + Traefik)
 
 - `stack.yml` + `docker/compose.yaml`; `/up` serves the relay at
@@ -249,8 +267,10 @@ on microgamma's existing transport.
 
 ### Still open
 
-- Relay-to-relay gossip of inbox records (lookup is home-relay only today);
-  relay list per device (single home relay today).
+- Inbox records never expire.
+- Relay transport puts DNS-over-TCP before WebSocket, so a relay cannot dial
+  another by a `/dns4/…/ws` address (the peer has this fixed); relays reach
+  each other over TCP/QUIC addresses.
 - No forward secrecy (sealed per message); double ratchet.
 - Replay: a recipient does not dedupe letters it has already seen.
 - Payment-channel mechanism and which chain.

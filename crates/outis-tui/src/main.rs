@@ -36,9 +36,10 @@ struct Cli {
     #[arg(long, default_value = "default")]
     profile: String,
 
-    /// Home relay: reachable through it, mailbox on it. `/p2p/<id>` optional.
+    /// A relay: reachable through it, mailbox on it. `/p2p/<id>` optional.
+    /// Repeat for several; the first is preferred.
     #[arg(long, default_value = DEFAULT_RELAY)]
-    relay: Multiaddr,
+    relay: Vec<Multiaddr>,
 }
 
 /// An engine event on its way to the UI thread.
@@ -104,13 +105,16 @@ fn start_chat(
     keypair: libp2p::identity::Keypair,
     secret: StaticSecret,
     delegation: Delegation,
-    relay: Multiaddr,
+    relays: Vec<Multiaddr>,
 ) -> Result<()> {
     let me = delegation.address();
-    let label = ui::relay_label(&relay);
+    let label = match relays.len() {
+        1 => ui::relay_label(&relays[0]),
+        n => format!("{} +{}", ui::relay_label(&relays[0]), n - 1),
+    };
     let peer = {
         let _runtime = runtime.enter();
-        outis_peer::spawn(Config::new(keypair, secret, delegation, relay))?
+        outis_peer::spawn(Config::new(keypair, secret, delegation, relays))?
     };
     let (sender, mut events) = peer.into_parts();
 

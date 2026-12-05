@@ -3,6 +3,8 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
+# The one version of every crate, bumped on release from conventional commits.
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -44,4 +46,5 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
+negentropy = "0.5"
 tempfile = "3"

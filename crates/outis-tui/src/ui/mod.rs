@@ -36,6 +36,8 @@ pub fn delivery_mark(theme: &Theme, dir: Dir, delivery: &Delivery) -> Span<'stat
         (Dir::Out, Delivery::Mailbox) => "◐".fg(theme.warning),
         (Dir::Out, Delivery::Failed { .. }) => "✗".fg(theme.error),
         (Dir::Out, Delivery::Unconfirmed) => "?".fg(theme.muted),
+        // Ours, from another device: its fate is known there, not here.
+        (Dir::Out, Delivery::Elsewhere) => "◇".fg(theme.muted),
         // Received: only a mailbox arrival is worth marking (it waited for you).
         (Dir::In, Delivery::Mailbox) => "◐".fg(theme.muted),
         (Dir::In, _) => " ".into(),
@@ -49,6 +51,7 @@ pub fn delivery_mark(theme: &Theme, dir: Dir, delivery: &Delivery) -> Span<'stat
 /// sent 22:54:10 · ◐ mailbox 22:54:11 · delivered 22:58:02 · read 22:58:30
 /// sent 22:54:10 · ◐ …ybL2Q mailbox 22:54:11 · ● …Kf9aZ direct 22:54:10
 /// sent 22:53:01 · received 22:53:04 · via mailbox
+/// sent 22:53:04 from …ybL2Q · received 22:53:05
 /// ```
 ///
 /// Seconds, because the gaps are the point; the date only when not `today`.
@@ -70,6 +73,18 @@ pub fn detail_line(theme: &Theme, message: &Message, today: NaiveDate) -> Conten
             };
             spans.push(sep());
             spans.push(muted(via.to_owned()));
+        }
+        Dir::Out if message.delivery == Delivery::Elsewhere => {
+            let device = message.from_device.as_deref().unwrap_or_default();
+            spans[0] = muted(format!(
+                "sent {} from …{}",
+                stamp(message.at, today),
+                &device[device.len().saturating_sub(5)..]
+            ));
+            if let Some(received) = message.received_at {
+                spans.push(sep());
+                spans.push(muted(format!("received {}", stamp(received, today))));
+            }
         }
         Dir::Out if message.devices.is_empty() => {
             spans.push(sep());
@@ -131,6 +146,8 @@ pub fn delivery_legend(theme: &Theme) -> Content {
         " read ".fg(theme.muted),
         "✗".fg(theme.error),
         " failed ".fg(theme.muted),
+        "◇".fg(theme.muted),
+        " copy".fg(theme.muted),
     ]
     .into()
 }

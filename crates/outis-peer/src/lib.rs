@@ -1,23 +1,26 @@
 //! Outis peer engine.
 //!
 //! A machine with its own libp2p and encryption keys, made *someone* by a
-//! wallet-signed delegation. It reserves a slot on its home relay, publishes
-//! an inbox record there, and drains its mailbox whenever it is online.
+//! wallet-signed delegation. It reserves a slot on each of its relays,
+//! publishes an inbox record naming them, and drains its mailbox on each
+//! whenever it is online.
 //!
 //! Sending to a wallet address:
 //!
-//! 1. look the address up on the home relay → one inbox record per device;
+//! 1. look the address up on any of its relays (relays share records) → one
+//!    inbox record per device;
 //! 2. seal a signed letter to each device's encryption key;
 //! 3. send it directly — over an existing connection, or by dialling through
 //!    the device's relay circuit, which DCUtR upgrades to direct;
 //! 4. if the device cannot be reached, deposit the envelope in its mailbox on
-//!    the relay its record names. It reads it when it is next online.
+//!    the first relay its record names that takes it. It reads it when it is next online.
 //!
 //! Relays only ever see sealed envelopes. Sealing is per message with no
 //! forward secrecy yet; the double ratchet comes later.
 //!
 //! Frontends (the CLI today, the TUI and PWA later) drive it through
 //! [`Handle`]: commands in, [`Event`]s out.
+
 
 mod loopback;
 
@@ -49,35 +52,54 @@ use tracing::{info, warn};
 
 use loopback::Loopback;
 
-/// Wait before redialling a home relay that dropped or refused us.
+/// Wait before redialling a relay that dropped or refused us.
 const REDIAL_AFTER: Duration = Duration::from_secs(2);
 
 pub struct Config {
     pub keypair: Keypair,
     pub secret: StaticSecret,
     pub delegation: Delegation,
-    /// Home relay: reachable through it, mailbox on it. `/p2p/<relay-id>` is
-    /// optional; without it the id is learned from the first connection.
-    pub relay: Multiaddr,
-    /// Relay addresses to publish in the inbox record, when the address this
-    /// peer dials is not the one others can reach (a container dialling the
-    /// relay by its internal name). Empty means publish `relay`.
-    pub advertise: Vec<Multiaddr>,
+    /// The relays this device is reachable through and keeps a mailbox on,
+    /// in order of preference. One is enough to be online; more keep it
+    /// reachable when one goes down.
+    pub relays: Vec<RelayConfig>,
     pub listen: Vec<Multiaddr>,
-    /// How often an online peer checks its mailbox. Senders reach an online
+    /// How often an online peer checks its mailboxes. Senders reach an online
     /// peer directly, so this only catches mail deposited while a dial was
     /// failing.
     pub mailbox_poll: Duration,
 }
 
+/// One relay to use.
+#[derive(Debug, Clone)]
+pub struct RelayConfig {
+    /// Where to dial it. `/p2p/<relay-id>` is optional; without it the id is
+    /// learned from the first connection.
+    pub addr: Multiaddr,
+    /// The address to publish in the inbox record instead of `addr`, when
+    /// the address this peer dials is not one others can reach (a container
+    /// dialling the relay by its internal name).
+    pub advertise: Option<Multiaddr>,
+}
+
+impl From<Multiaddr> for RelayConfig {
+    fn from(addr: Multiaddr) -> Self {
+        Self { addr, advertise: None }
+    }
+}
+
 impl Config {
-    pub fn new(keypair: Keypair, secret: StaticSecret, delegation: Delegation, relay: Multiaddr) -> Self {
+    pub fn new(
+        keypair: Keypair,
+        secret: StaticSecret,
+        delegation: Delegation,
+        relays: impl IntoIterator<Item = impl Into<RelayConfig>>,
+    ) -> Self {
         Self {
             keypair,
             secret,
             delegation,
-            relay,
-            advertise: Vec::new(),
+            relays: relays.into_iter().map(Into::into).collect(),
             listen: vec![
                 "/ip4/0.0.0.0/udp/0/quic-v1".parse().expect("valid multiaddr"),
                 "/ip4/0.0.0.0/tcp/0".parse().expect("valid multiaddr"),
@@ -86,6 +108,7 @@ impl Config {
         }
     }
 }
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Via {
@@ -118,11 +141,11 @@ impl std::fmt::Display for MessageId {
 /// known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// Reserved on the home relay and its inbox record accepted there:
-    /// others can now find this device and leave it mail. Fires again after
-    /// every reconnect.
+    /// Reserved on a relay and its inbox record accepted there: others can
+    /// now find this device and leave it mail. Fires again after every
+    /// `Offline`.
     Reachable,
-    /// Lost the home relay; redialling.
+    /// Lost every relay; redialling.
     Offline,
     /// `sent_at` is the sender's clock (signed into the letter), `received_at`
     /// this peer's. A mailbox letter's gap between them is time spent waiting.
@@ -138,13 +161,24 @@ pub enum Event {
     /// Delivered to the device (`Direct`, acked by it) or accepted by its
     /// relay (`Mailbox`). One per device of the recipient.
     Sent { id: MessageId, to: Address, device: PeerId, via: Via, at: u64 },
-    /// The address has no devices this relay knows of.
+    /// The address has no devices the relays know of.
     NoDevices { id: MessageId, to: Address, at: u64 },
     /// A letter could be delivered neither directly nor to a mailbox.
     Undeliverable { id: MessageId, to: Address, device: PeerId, reason: String, at: u64 },
     /// A recipient device reports on a message this peer sent: it arrived
     /// (for mailbox letters) or its user read it.
     Receipt { id: MessageId, from: Address, device: PeerId, kind: ReceiptKind, at: u64 },
+    /// Another device of this wallet sent a message: show it as sent by us.
+    /// `device` is the one that sent it. Its delivery outcomes and receipts
+    /// go to that device only.
+    SentElsewhere {
+        id: MessageId,
+        to: Address,
+        device: PeerId,
+        text: String,
+        sent_at: u64,
+        received_at: u64,
+    },
 }
 
 /// The frontend's grip on a running peer.
@@ -200,8 +234,8 @@ struct Outbound {
 }
 
 impl Outbound {
-    fn is_receipt(&self) -> bool {
-        matches!(self.body, Body::Receipt { .. })
+    fn is_silent(&self) -> bool {
+        matches!(self.body, Body::Receipt { .. } | Body::Copy { .. })
     }
 
     fn receipt(to: Address, device: PeerId, of: MessageId, kind: ReceiptKind) -> Self {
@@ -254,6 +288,7 @@ pub fn spawn(config: Config) -> Result<Handle> {
             == x25519_dalek::PublicKey::from(&config.secret).to_bytes(),
         "delegation names another encryption key: delegate this device again"
     );
+    ensure!(!config.relays.is_empty(), "no relay configured");
 
     let mut swarm = build_swarm(config.keypair.clone())?;
     for addr in &config.listen {
@@ -269,26 +304,22 @@ pub fn spawn(config: Config) -> Result<Handle> {
         secret: config.secret,
         delegation: config.delegation,
         me,
-        home: relay_peer(&config.relay),
-        home_addr: config.relay,
-        advertise: config.advertise,
-        relay_dial: None,
-        redial_at: None,
-        listening_on_relay: false,
-        ready: false,
-        fetching: false,
+        links: config.relays.into_iter().map(Link::new).collect(),
+        reachable: false,
+        last_issued: 0,
         queued: Vec::new(),
         rpc: HashMap::new(),
         outgoing: HashMap::new(),
         events,
     };
-    peer.dial_home();
+    for index in 0..peer.links.len() {
+        peer.dial(index);
+    }
     let task = tokio::spawn(peer.event_loop(commands, config.mailbox_poll));
     Ok(Handle {
         peer_id: me,
         sender: Sender {
             commands: commands_tx,
-
             task: std::sync::Arc::new(task),
         },
         events: events_rx,
@@ -317,6 +348,7 @@ fn with_peer(addr: &Multiaddr, peer: PeerId) -> Multiaddr {
     }
 }
 
+
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     relay_client: relay::client::Behaviour,
@@ -331,9 +363,9 @@ struct Behaviour {
 enum RpcOp {
     Publish,
     Lookup(Outbound),
-    Deposit { id: MessageId, address: Address, device: PeerId, receipt: bool },
-    Fetch,
-    Ack,
+    Deposit(Deposit),
+    Fetch(PeerId),
+    Ack(PeerId),
 }
 
 /// A letter on its way directly to a device, kept until acked so it can fall
@@ -343,9 +375,60 @@ struct Outgoing {
     address: Address,
     device: PeerId,
     envelope: Envelope,
-    mailbox: Option<Multiaddr>,
-    /// Receipts report no outcome of their own: nobody is waiting on them.
-    receipt: bool,
+    /// The relays the device's record names, in its order of preference.
+    mailboxes: Vec<Multiaddr>,
+    /// Receipts and copies report no outcome of their own: nobody is waiting
+    /// on them.
+    silent: bool,
+}
+
+/// A deposit in flight, with the relays still to try if this one refuses.
+struct Deposit {
+    outgoing: Outgoing,
+}
+
+/// One of this device's relays.
+struct Link {
+    /// Ends in `/p2p/<id>` once `id` is known.
+    addr: Multiaddr,
+    advertise: Option<Multiaddr>,
+    /// From the configured address, or learned from the first connection.
+    id: Option<PeerId>,
+    /// The dial in progress, to recognise it while `id` is still unknown.
+    dial: Option<ConnectionId>,
+    redial_at: Option<Instant>,
+    listening: bool,
+    /// Reserved on: this device is reachable through it, and relay requests
+    /// to it may go out.
+    reserved: bool,
+    /// One fetch per relay at a time, and none until the previous batch is
+    /// acked: two in flight would both return the same mail.
+    fetching: bool,
+}
+
+impl Link {
+    fn new(config: RelayConfig) -> Self {
+        Self {
+            id: relay_peer(&config.addr),
+            addr: config.addr,
+            advertise: config.advertise,
+            dial: None,
+            redial_at: None,
+            listening: false,
+            reserved: false,
+            fetching: false,
+        }
+    }
+
+    /// What the inbox record says about this relay.
+    fn published_addr(&self) -> Option<Multiaddr> {
+        let id = self.id?;
+        Some(with_peer(self.advertise.as_ref().unwrap_or(&self.addr), id))
+    }
+
+    fn circuit_addr(&self) -> Multiaddr {
+        self.addr.clone().with(Protocol::P2pCircuit)
+    }
 }
 
 struct Peer {
@@ -354,19 +437,12 @@ struct Peer {
     secret: StaticSecret,
     delegation: Delegation,
     me: PeerId,
-    /// The home relay's id: from the configured address, or learned from the
-    /// first connection to it.
-    home: Option<PeerId>,
-    /// Ends in `/p2p/<home>` once `home` is known.
-    home_addr: Multiaddr,
-    advertise: Vec<Multiaddr>,
-    /// The dial to the home relay while its id is still unknown.
-    relay_dial: Option<ConnectionId>,
-    redial_at: Option<Instant>,
-    listening_on_relay: bool,
-    /// Reachable: `home` is known and reserved on. Gates every relay request.
-    ready: bool,
-    fetching: bool,
+    links: Vec<Link>,
+    /// `Reachable` was the last of Reachable/Offline emitted.
+    reachable: bool,
+    /// Relays keep the newest record per device by `issued_at`; two records
+    /// this device issues must never share one.
+    last_issued: u64,
     queued: Vec<Outbound>,
     rpc: HashMap<OutboundRequestId, RpcOp>,
     outgoing: HashMap<OutboundRequestId, Outgoing>,
@@ -379,17 +455,16 @@ impl Peer {
         mut commands: mpsc::UnboundedReceiver<Outbound>,
         mailbox_poll: Duration,
     ) {
-        // First tick one period out: `on_reachable` already fetches once.
+        // First tick one period out: `on_reserved` already fetches once.
         let mut poll = tokio::time::interval_at(Instant::now() + mailbox_poll, mailbox_poll);
         loop {
-            let redial = self.redial_at;
+            let redial = self.links.iter().filter_map(|l| l.redial_at).min();
             tokio::select! {
                 event = self.swarm.select_next_some() => self.on_event(event),
                 Some(outbound) = commands.recv() => self.send(outbound),
-                _ = poll.tick(), if self.ready => self.fetch(),
+                _ = poll.tick() => self.fetch_all(),
                 _ = tokio::time::sleep_until(redial.unwrap_or_else(Instant::now)), if redial.is_some() => {
-                    self.redial_at = None;
-                    self.dial_home();
+                    self.redial_due();
                 }
             }
         }
@@ -399,54 +474,93 @@ impl Peer {
         let _ = self.events.send(event);
     }
 
-    /// The home relay's id. Only called once `ready`, which implies it.
-    fn home(&self) -> PeerId {
-        self.home.expect("ready implies a known home relay")
+    fn link_of(&self, relay: PeerId) -> Option<usize> {
+        self.links.iter().position(|l| l.id == Some(relay))
     }
 
-    fn dial_home(&mut self) {
-        let opts = match self.home {
-            Some(peer) => DialOpts::peer_id(peer).addresses(vec![self.home_addr.clone()]).build(),
-            None => DialOpts::unknown_peer_id().address(self.home_addr.clone()).build(),
+    /// The relay to ask directory questions: the first one reserved on. With
+    /// relays sharing records, any of them answers for every relay.
+    fn directory(&self) -> Option<PeerId> {
+        self.links.iter().find(|l| l.reserved).and_then(|l| l.id)
+    }
+
+    fn dial(&mut self, index: usize) {
+        let link = &mut self.links[index];
+        let opts = match link.id {
+            Some(peer) => DialOpts::peer_id(peer).addresses(vec![link.addr.clone()]).build(),
+            None => DialOpts::unknown_peer_id().address(link.addr.clone()).build(),
         };
-        self.relay_dial = Some(opts.connection_id());
+        link.dial = Some(opts.connection_id());
         if let Err(error) = self.swarm.dial(opts) {
-            warn!(%error, "cannot dial home relay");
-            self.schedule_redial();
+            warn!(%error, "cannot dial relay");
+            self.schedule_redial(index);
         }
     }
 
-    fn schedule_redial(&mut self) {
-        if self.redial_at.is_none() {
-            self.redial_at = Some(Instant::now() + REDIAL_AFTER);
+    fn redial_due(&mut self) {
+        let now = Instant::now();
+        for index in 0..self.links.len() {
+            if self.links[index].redial_at.is_some_and(|at| at <= now) {
+                self.links[index].redial_at = None;
+                self.dial(index);
+            }
         }
     }
 
-    /// The home relay is gone: stop using it until it is back.
-    fn lost_home(&mut self) {
-        if self.ready {
+    fn schedule_redial(&mut self, index: usize) {
+        let link = &mut self.links[index];
+        if link.redial_at.is_none() {
+            link.redial_at = Some(Instant::now() + REDIAL_AFTER);
+        }
+    }
+
+    /// A relay is gone: stop using it until it is back. Offline only once
+    /// every relay is.
+    fn lost(&mut self, index: usize) {
+        let link = &mut self.links[index];
+        link.reserved = false;
+        link.fetching = false;
+        link.listening = false;
+        self.schedule_redial(index);
+        if self.reachable && self.directory().is_none() {
+            self.reachable = false;
             self.emit(Event::Offline);
         }
-        self.ready = false;
-        self.fetching = false;
-        self.listening_on_relay = false;
-        self.schedule_redial();
     }
 
     fn send(&mut self, outbound: Outbound) {
-        if !self.ready {
+        let Some(relay) = self.directory() else {
             self.queued.push(outbound);
             return;
+        };
+        // A message to someone else is also copied to this wallet's other
+        // devices. (To our own address the fan-out already reaches them.)
+        let me = self.delegation.address();
+        if let Body::Text(text) = &outbound.body
+            && outbound.to != me
+        {
+            let copy = Outbound {
+                id: outbound.id.clone(),
+                to: me,
+                body: Body::Copy { to: outbound.to, text: text.clone() },
+                only: None,
+            };
+            self.request(relay, RelayRequest::Lookup(me), RpcOp::Lookup(copy));
         }
-        self.request(self.home(), RelayRequest::Lookup(outbound.to), RpcOp::Lookup(outbound));
+        self.request(relay, RelayRequest::Lookup(outbound.to), RpcOp::Lookup(outbound));
     }
 
-    /// One fetch at a time, and none until the previous batch is acked: two
-    /// in flight would both return the same mail and show it twice.
-    fn fetch(&mut self) {
-        if self.ready && !self.fetching {
-            self.fetching = true;
-            self.request(self.home(), RelayRequest::Fetch, RpcOp::Fetch);
+    fn fetch_all(&mut self) {
+        for index in 0..self.links.len() {
+            self.fetch(index);
+        }
+    }
+
+    fn fetch(&mut self, index: usize) {
+        let link = &mut self.links[index];
+        if let (true, false, Some(relay)) = (link.reserved, link.fetching, link.id) {
+            link.fetching = true;
+            self.request(relay, RelayRequest::Fetch, RpcOp::Fetch(relay));
         }
     }
 
@@ -455,10 +569,32 @@ impl Peer {
         self.rpc.insert(id, op);
     }
 
+    /// Where this device receives, published to every relay it is reserved
+    /// on. Relays pass it on to each other too, but one this device uses may
+    /// not be in the same network.
+    fn publish(&mut self) {
+        let relays: Vec<Multiaddr> = self.links.iter().filter_map(Link::published_addr).collect();
+        self.last_issued = outis_core::now_millis().max(self.last_issued + 1);
+        let record = match InboxRecord::issued_at(
+            &self.keypair,
+            self.delegation.clone(),
+            &relays,
+            self.last_issued,
+        ) {
+            Ok(record) => record,
+            Err(error) => return warn!(%error, "cannot build inbox record"),
+        };
+        let reserved: Vec<PeerId> =
+            self.links.iter().filter(|l| l.reserved).filter_map(|l| l.id).collect();
+        for relay in reserved {
+            self.request(relay, RelayRequest::Publish(record.clone()), RpcOp::Publish);
+        }
+    }
+
     /// Seals the letter to every device of its address except this one — or
     /// to its one target device, for a receipt.
     fn deliver(&mut self, out: Outbound, records: Vec<InboxRecord>) {
-        let (id, address, receipt) = (out.id.clone(), out.to, out.is_receipt());
+        let (id, address, silent) = (out.id.clone(), out.to, out.is_silent());
         let mut devices = 0;
         for record in records {
             let device = match record.verify() {
@@ -495,8 +631,8 @@ impl Peer {
                             address,
                             device,
                             envelope,
-                            mailbox: relays.into_iter().next(),
-                            receipt,
+                            mailboxes: relays,
+                            silent,
                         },
                     );
                     devices += 1;
@@ -505,8 +641,8 @@ impl Peer {
             }
         }
         if devices == 0 {
-            if receipt {
-                info!(%address, "receipt dropped: its device is not known here");
+            if silent {
+                info!(%address, "receipt or copy dropped: no device to take it");
             } else {
                 self.emit(Event::NoDevices { id, to: address, at: now() });
             }
@@ -530,24 +666,36 @@ impl Peer {
         Ok((envelope, record.relays()?))
     }
 
-    /// Falls back to the device's mailbox after a failed direct send.
-    fn deposit(&mut self, outgoing: Outgoing) {
-        let Outgoing { id, address, device, envelope, mailbox, receipt } = outgoing;
-        let Some((relay, relay_addr)) = mailbox.and_then(|a| Some((relay_peer(&a)?, a))) else {
-            let reason = "unreachable and its record names no mailbox relay".to_owned();
-            return self.undeliverable(id, address, device, reason, receipt);
+    /// Leaves the envelope on the device's first mailbox relay still to
+    /// try. Each refusal or failure moves on to the next; the last one's
+    /// reason is what the sender is told.
+    fn deposit(&mut self, mut outgoing: Outgoing, last_error: Option<String>) {
+        let next = loop {
+            if outgoing.mailboxes.is_empty() {
+                break None;
+            }
+            let addr = outgoing.mailboxes.remove(0);
+            if let Some(relay) = relay_peer(&addr) {
+                break Some((relay, addr));
+            }
         };
-        self.swarm.add_peer_address(relay, relay_addr);
-        self.request(
-            relay,
-            RelayRequest::Deposit { to: device.to_string(), envelope },
-            RpcOp::Deposit { id, address, device, receipt },
-        );
+        let Some((relay, addr)) = next else {
+            let reason = last_error
+                .unwrap_or_else(|| "unreachable and its record names no mailbox relay".to_owned());
+            let Outgoing { id, address, device, silent, .. } = outgoing;
+            return self.undeliverable(id, address, device, reason, silent);
+        };
+        self.swarm.add_peer_address(relay, addr);
+        let request = RelayRequest::Deposit {
+            to: outgoing.device.to_string(),
+            envelope: outgoing.envelope.clone(),
+        };
+        self.request(relay, request, RpcOp::Deposit(Deposit { outgoing }));
     }
 
-    fn undeliverable(&self, id: MessageId, to: Address, device: PeerId, reason: String, receipt: bool) {
-        if receipt {
-            info!(%to, %device, %reason, "receipt undeliverable");
+    fn undeliverable(&self, id: MessageId, to: Address, device: PeerId, reason: String, silent: bool) {
+        if silent {
+            info!(%to, %device, %reason, "receipt or copy undeliverable");
         } else {
             self.emit(Event::Undeliverable { id, to, device, reason, at: now() });
         }
@@ -576,6 +724,18 @@ impl Peer {
             Body::Receipt { of, kind } => {
                 self.emit(Event::Receipt { id: MessageId(of), from, device, kind, at: now() })
             }
+            // Only our own wallet may tell us what "we" sent.
+            Body::Copy { to, text } if from == self.delegation.address() => {
+                self.emit(Event::SentElsewhere {
+                    id,
+                    to,
+                    device,
+                    text,
+                    sent_at: letter.sent_at,
+                    received_at: now(),
+                })
+            }
+            Body::Copy { .. } => warn!(%from, %device, "rejected a copy from another wallet"),
         }
     }
 
@@ -586,17 +746,17 @@ impl Peer {
         Ok((address, device, letter))
     }
 
-    fn circuit_addr(&self) -> Multiaddr {
-        self.home_addr.clone().with(Protocol::P2pCircuit)
-    }
-
     fn on_event(&mut self, event: SwarmEvent<BehaviourEvent>) {
         match event {
             SwarmEvent::ConnectionEstablished { peer_id, endpoint, connection_id, .. } => {
-                if self.home.is_none() && Some(connection_id) == self.relay_dial {
-                    info!(relay = %peer_id, "learned home relay id");
-                    self.home = Some(peer_id);
-                    self.home_addr = with_peer(&self.home_addr, peer_id);
+                if let Some(link) = self
+                    .links
+                    .iter_mut()
+                    .find(|l| l.id.is_none() && l.dial == Some(connection_id))
+                {
+                    info!(relay = %peer_id, "learned relay id");
+                    link.id = Some(peer_id);
+                    link.addr = with_peer(&link.addr, peer_id);
                 }
                 // The listening side of a circuit sees a bare /p2p/<src>
                 // address, so ask the endpoint rather than parse the address.
@@ -605,37 +765,48 @@ impl Peer {
             }
             SwarmEvent::ConnectionClosed { peer_id, cause, num_established, .. } => {
                 info!(%peer_id, ?cause, "disconnected");
-                if Some(peer_id) == self.home && num_established == 0 {
-                    warn!("lost home relay");
-                    self.lost_home();
+                if num_established == 0
+                    && let Some(index) = self.link_of(peer_id)
+                {
+                    warn!(relay = %peer_id, "lost relay");
+                    self.lost(index);
                 }
             }
             SwarmEvent::OutgoingConnectionError { connection_id, peer_id, error } => {
                 info!(?peer_id, %error, "dial failed");
-                if Some(connection_id) == self.relay_dial {
-                    self.lost_home();
+                if let Some(index) = self.links.iter().position(|l| l.dial == Some(connection_id))
+                {
+                    self.lost(index);
                 }
             }
 
-            // Listen on the circuit only after the relay has told us how it
+            // Listen on a relay's circuit only after it has told us how it
             // sees us: DCUtR needs that observed address to punch through.
             SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received {
                 peer_id,
                 info,
                 ..
-            })) if Some(peer_id) == self.home && !self.listening_on_relay => {
-                info!(observed = %info.observed_addr, "relay sees us at");
+            })) => {
+                let Some(index) = self.link_of(peer_id) else { return };
+                if self.links[index].listening {
+                    return;
+                }
+                info!(relay = %peer_id, observed = %info.observed_addr, "relay sees us at");
                 self.swarm.add_external_address(info.observed_addr);
-                if let Err(error) = self.swarm.listen_on(self.circuit_addr()) {
+                if let Err(error) = self.swarm.listen_on(self.links[index].circuit_addr()) {
                     warn!(%error, "cannot listen on relay circuit");
                     return;
                 }
-                self.listening_on_relay = true;
+                self.links[index].listening = true;
             }
 
             SwarmEvent::Behaviour(BehaviourEvent::RelayClient(
-                relay::client::Event::ReservationReqAccepted { renewal: false, .. },
-            )) => self.on_reachable(),
+                relay::client::Event::ReservationReqAccepted { relay_peer_id, renewal: false, .. },
+            )) => {
+                if let Some(index) = self.link_of(relay_peer_id) {
+                    self.on_reserved(index);
+                }
+            }
 
             SwarmEvent::Behaviour(BehaviourEvent::Dcutr(dcutr::Event { remote_peer_id, result })) => {
                 match result {
@@ -652,25 +823,14 @@ impl Peer {
         }
     }
 
-    /// Reserved on the home relay: publish where we receive, drain whatever
-    /// arrived while we were away, then send what was queued.
-    fn on_reachable(&mut self) {
-        let home = self.home();
-        let me = self.circuit_addr().with(Protocol::P2p(self.me));
-        info!(%me, "reserved on home relay");
-
-        let relays: Vec<Multiaddr> = if self.advertise.is_empty() {
-            vec![self.home_addr.clone()]
-        } else {
-            self.advertise.iter().map(|a| with_peer(a, home)).collect()
-        };
-        match InboxRecord::new(&self.keypair, self.delegation.clone(), &relays) {
-            Ok(record) => self.request(home, RelayRequest::Publish(record), RpcOp::Publish),
-            Err(error) => warn!(%error, "cannot build inbox record"),
-        }
-
-        self.ready = true;
-        self.fetch();
+    /// Reserved on a relay: publish where we receive, drain whatever arrived
+    /// there while we were away, then send what was queued.
+    fn on_reserved(&mut self, index: usize) {
+        let me = self.links[index].circuit_addr().with(Protocol::P2p(self.me));
+        info!(%me, "reserved on relay");
+        self.links[index].reserved = true;
+        self.publish();
+        self.fetch(index);
         for outbound in std::mem::take(&mut self.queued) {
             self.send(outbound);
         }
@@ -696,7 +856,7 @@ impl Peer {
             }
             Rr::Message { peer, message: Message::Response { request_id, response }, .. } => {
                 let Some(outgoing) = self.outgoing.remove(&request_id) else { return };
-                if outgoing.receipt {
+                if outgoing.silent {
                     return;
                 }
                 match response.by.verify_for(&peer) {
@@ -714,7 +874,7 @@ impl Peer {
             Rr::OutboundFailure { peer, request_id, error, .. } => {
                 if let Some(outgoing) = self.outgoing.remove(&request_id) {
                     info!(device = %peer, %error, "not reachable directly: using its mailbox");
-                    self.deposit(outgoing);
+                    self.deposit(outgoing, None);
                 }
             }
             Rr::InboundFailure { peer, error, .. } => {
@@ -729,17 +889,17 @@ impl Peer {
         match event {
             Rr::Message { message: Message::Response { request_id, response }, .. } => {
                 let Some(op) = self.rpc.remove(&request_id) else { return };
-                if matches!(op, RpcOp::Fetch | RpcOp::Ack) {
-                    self.fetching = false;
+                if let RpcOp::Fetch(relay) | RpcOp::Ack(relay) = op {
+                    self.done_fetching(relay);
                 }
                 self.on_rpc_response(op, response);
             }
             Rr::OutboundFailure { peer, request_id, error, .. } => {
                 warn!(relay = %peer, %error, "relay request failed");
                 match self.rpc.remove(&request_id) {
-                    Some(RpcOp::Fetch | RpcOp::Ack) => self.fetching = false,
-                    Some(RpcOp::Deposit { id, address, device, receipt }) => {
-                        self.undeliverable(id, address, device, error.to_string(), receipt)
+                    Some(RpcOp::Fetch(relay) | RpcOp::Ack(relay)) => self.done_fetching(relay),
+                    Some(RpcOp::Deposit(Deposit { outgoing })) => {
+                        self.deposit(outgoing, Some(error.to_string()))
                     }
                     _ => {}
                 }
@@ -748,30 +908,41 @@ impl Peer {
         }
     }
 
+    fn done_fetching(&mut self, relay: PeerId) {
+        if let Some(index) = self.link_of(relay) {
+            self.links[index].fetching = false;
+        }
+    }
+
     fn on_rpc_response(&mut self, op: RpcOp, response: RelayResponse) {
         match (op, response) {
-            (RpcOp::Deposit { id, address, device, receipt }, RelayResponse::Error(reason)) => {
-                self.undeliverable(id, address, device, reason, receipt)
+            (RpcOp::Deposit(Deposit { outgoing }), RelayResponse::Error(reason)) => {
+                self.deposit(outgoing, Some(reason))
             }
             (_, RelayResponse::Error(error)) => warn!(%error, "relay refused"),
             (RpcOp::Publish, RelayResponse::Ok) => {
                 info!("inbox record published");
-                self.emit(Event::Reachable);
+                if !self.reachable {
+                    self.reachable = true;
+                    self.emit(Event::Reachable);
+                }
             }
             (RpcOp::Lookup(outbound), RelayResponse::Records(records)) => {
                 self.deliver(outbound, records)
             }
-            (RpcOp::Deposit { receipt: true, .. }, RelayResponse::Ok) => {}
-            (RpcOp::Deposit { id, address, device, .. }, RelayResponse::Ok) => {
-                self.emit(Event::Sent { id, to: address, device, via: Via::Mailbox, at: now() })
+            (RpcOp::Deposit(Deposit { outgoing }), RelayResponse::Ok) => {
+                let Outgoing { id, address, device, silent, .. } = outgoing;
+                if !silent {
+                    self.emit(Event::Sent { id, to: address, device, via: Via::Mailbox, at: now() })
+                }
             }
-            (RpcOp::Fetch, RelayResponse::Mail(mail)) => self.on_mail(mail),
-            (RpcOp::Ack, RelayResponse::Ok) => {}
+            (RpcOp::Fetch(relay), RelayResponse::Mail(mail)) => self.on_mail(relay, mail),
+            (RpcOp::Ack(_), RelayResponse::Ok) => {}
             (_, other) => warn!(?other, "unexpected relay response"),
         }
     }
 
-    fn on_mail(&mut self, mail: Vec<Mail>) {
+    fn on_mail(&mut self, relay: PeerId, mail: Vec<Mail>) {
         if mail.is_empty() {
             return;
         }
@@ -786,8 +957,10 @@ impl Peer {
         }
         // Still "fetching" until the ack lands, so the next poll cannot
         // return this batch again.
-        self.fetching = true;
-        self.request(self.home(), RelayRequest::Ack(done), RpcOp::Ack);
+        if let Some(index) = self.link_of(relay) {
+            self.links[index].fetching = true;
+        }
+        self.request(relay, RelayRequest::Ack(done), RpcOp::Ack(relay));
     }
 }
 

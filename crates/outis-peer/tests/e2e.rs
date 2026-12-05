@@ -47,8 +47,13 @@ impl Device {
 
     /// Starts the device against a relay address written by hand.
     async fn online_at(&self, relay: Multiaddr) -> Handle {
+        self.online_on(vec![relay]).await
+    }
+
+    /// Starts the device on several relays at once.
+    async fn online_on(&self, relays: Vec<Multiaddr>) -> Handle {
         let mut config =
-            Config::new(self.keypair.clone(), self.secret.clone(), self.delegation.clone(), relay);
+            Config::new(self.keypair.clone(), self.secret.clone(), self.delegation.clone(), relays);
         config.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
         config.mailbox_poll = Duration::from_millis(300);
         let mut handle = outis_peer::spawn(config).unwrap();
@@ -66,11 +71,22 @@ async fn relay(dir: &Path, keypair: Keypair) -> Relay {
 }
 
 async fn relay_on(dir: &Path, keypair: Keypair, listen: &str) -> Relay {
+    spawn_relay(dir, keypair, listen, Vec::new()).await
+}
+
+/// A relay that joins the directory network through `peers`.
+async fn federated(dir: &Path, peers: &[&Relay]) -> Relay {
+    let peers = peers.iter().map(|r| r.addrs()[0].clone()).collect();
+    spawn_relay(dir, Keypair::generate_ed25519(), "/ip4/127.0.0.1/tcp/0", peers).await
+}
+
+async fn spawn_relay(dir: &Path, keypair: Keypair, listen: &str, peers: Vec<Multiaddr>) -> Relay {
     outis_relay::spawn(outis_relay::Config {
         keypair,
         listen: vec![listen.parse().unwrap()],
         external: Vec::new(),
         data_dir: dir.to_owned(),
+        peers,
     })
     .await
     .unwrap()
@@ -331,7 +347,7 @@ async fn refuses_to_start_with_a_delegation_for_another_device() {
     let mut device = Device::of(&wallet);
     device.delegation = Device::of(&wallet).delegation;
 
-    let config = Config::new(device.keypair, device.secret, device.delegation, relay.addrs()[0].clone());
+    let config = Config::new(device.keypair, device.secret, device.delegation, [relay.addrs()[0].clone()]);
     assert!(outis_peer::spawn(config).is_err());
 }
 
@@ -451,4 +467,194 @@ async fn read_receipt_reaches_the_sender_and_direct_mail_needs_no_delivered_rece
         receipts[0],
         Event::Receipt { id: about, kind: outis_peer::ReceiptKind::Read, .. } if *about == id
     ));
+}
+
+#[tokio::test]
+async fn what_i_send_shows_up_on_my_other_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = relay(dir.path(), Keypair::generate_ed25519()).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let laptop_device = Device::of(&alice_wallet);
+    let mut laptop = laptop_device.online(&relay).await;
+    let mut phone = Device::of(&alice_wallet).online(&relay).await;
+    let mut bob = Device::of(&bob_wallet).online(&relay).await;
+
+    let id = laptop.send(address(&bob_wallet), "from the laptop");
+
+    match expect(&mut phone, |e| matches!(e, Event::SentElsewhere { .. })).await {
+        Event::SentElsewhere { id: copy, to, device, text, .. } => {
+            assert_eq!(copy, id, "the copy keeps the message's id");
+            assert_eq!(to, address(&bob_wallet));
+            assert_eq!(device, laptop_device.peer_id());
+            assert_eq!(text, "from the laptop");
+        }
+        _ => unreachable!(),
+    }
+    let bob_events = drain(&mut bob, Duration::from_millis(800)).await;
+    assert_eq!(received(&bob_events).len(), 1, "bob gets it once: {bob_events:?}");
+
+    // The copy is silent: the sender sees one outcome, for Bob's device.
+    let laptop_events = drain(&mut laptop, Duration::from_millis(800)).await;
+    let outcomes: Vec<_> = laptop_events
+        .iter()
+        .filter(|e| matches!(e, Event::Sent { .. } | Event::NoDevices { .. } | Event::Undeliverable { .. }))
+        .collect();
+    assert_eq!(outcomes.len(), 1, "{laptop_events:?}");
+    assert!(matches!(outcomes[0], Event::Sent { to, .. } if *to == address(&bob_wallet)));
+}
+
+#[tokio::test]
+async fn an_offline_device_of_mine_gets_the_copy_from_its_mailbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = relay(dir.path(), Keypair::generate_ed25519()).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let phone_device = Device::of(&alice_wallet);
+    phone_device.online(&relay).await.shutdown();
+    let laptop = Device::of(&alice_wallet).online(&relay).await;
+    let _bob = Device::of(&bob_wallet).online(&relay).await;
+
+    let id = laptop.send(address(&bob_wallet), "catch up later");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut phone = phone_device.online(&relay).await;
+    match expect(&mut phone, |e| matches!(e, Event::SentElsewhere { .. })).await {
+        Event::SentElsewhere { id: copy, text, .. } => {
+            assert_eq!(copy, id);
+            assert_eq!(text, "catch up later");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_single_device_sender_sees_no_outcome_for_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = relay(dir.path(), Keypair::generate_ed25519()).await;
+    let bob_wallet = PrivateKeySigner::random();
+    let mut alice = Device::of(&PrivateKeySigner::random()).online(&relay).await;
+    let _bob = Device::of(&bob_wallet).online(&relay).await;
+
+    alice.send(address(&bob_wallet), "only me");
+    let events = drain(&mut alice, Duration::from_millis(1500)).await;
+    assert!(!events.iter().any(|e| matches!(e, Event::NoDevices { .. })), "{events:?}");
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Sent { .. })).count(), 1, "{events:?}");
+}
+
+/// Sends until the relays have shared the recipient's record: gossip runs
+/// alongside the recipient's `Reachable`, not before it. Returns the first
+/// outcome that is not `NoDevices`.
+async fn send_once_known(handle: &mut Handle, to: Address, text: &str) -> Event {
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            handle.send(to, text);
+            let outcome = expect(handle, |e| {
+                matches!(e, Event::Sent { .. } | Event::NoDevices { .. } | Event::Undeliverable { .. })
+            })
+            .await;
+            if !matches!(outcome, Event::NoDevices { .. }) {
+                return outcome;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the record never reached the sender's relay")
+}
+
+#[tokio::test]
+async fn finds_a_device_registered_on_another_relay() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let relay_a = relay(dir_a.path(), Keypair::generate_ed25519()).await;
+    let relay_b = federated(dir_b.path(), &[&relay_a]).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let mut alice = Device::of(&alice_wallet).online(&relay_a).await;
+    let mut bob = Device::of(&bob_wallet).online(&relay_b).await;
+
+    let sent = send_once_known(&mut alice, address(&bob_wallet), "across relays").await;
+    assert!(matches!(sent, Event::Sent { via: Via::Direct, .. }), "{sent:?}");
+    match expect(&mut bob, |e| matches!(e, Event::Received { .. })).await {
+        Event::Received { from, text, .. } => {
+            assert_eq!(from, address(&alice_wallet));
+            assert_eq!(text, "across relays");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn mail_waits_on_the_recipients_relay_not_the_senders() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let relay_a = relay(dir_a.path(), Keypair::generate_ed25519()).await;
+    let relay_b = federated(dir_b.path(), &[&relay_a]).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let bob_device = Device::of(&bob_wallet);
+    bob_device.online(&relay_b).await.shutdown();
+
+    let mut alice = Device::of(&alice_wallet).online(&relay_a).await;
+    let sent = send_once_known(&mut alice, address(&bob_wallet), "left on your relay").await;
+    assert!(matches!(sent, Event::Sent { via: Via::Mailbox, .. }), "{sent:?}");
+
+    // Bob only ever asks relay B.
+    let mut bob = bob_device.online(&relay_b).await;
+    let events = drain(&mut bob, Duration::from_secs(2)).await;
+    let mail = received(&events);
+    assert_eq!(mail.len(), 1, "expected exactly one delivery, got {events:?}");
+    assert!(matches!(mail[0], Event::Received { text, via: Via::Mailbox, .. } if text == "left on your relay"));
+}
+
+#[tokio::test]
+async fn stays_reachable_while_one_of_its_relays_is_down() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let relay_a = relay(dir_a.path(), Keypair::generate_ed25519()).await;
+    let relay_b = federated(dir_b.path(), &[&relay_a]).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let bob_addrs = vec![relay_a.addrs()[0].clone(), relay_b.addrs()[0].clone()];
+    let mut bob = Device::of(&bob_wallet).online_on(bob_addrs).await;
+    let mut alice = Device::of(&alice_wallet).online(&relay_b).await;
+
+    relay_a.shutdown();
+    let events = drain(&mut bob, Duration::from_secs(1)).await;
+    assert!(!events.contains(&Event::Offline), "went offline with a relay left: {events:?}");
+
+    let sent = send_once_known(&mut alice, address(&bob_wallet), "still here?").await;
+    assert!(matches!(sent, Event::Sent { via: Via::Direct, .. }), "{sent:?}");
+    expect(&mut bob, |e| matches!(e, Event::Received { text, .. } if text == "still here?")).await;
+}
+
+#[tokio::test]
+async fn deposits_on_the_next_relay_when_the_first_is_down() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let relay_a = relay(dir_a.path(), Keypair::generate_ed25519()).await;
+    let relay_b = federated(dir_b.path(), &[&relay_a]).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let bob_device = Device::of(&bob_wallet);
+    let bob_addrs = vec![relay_a.addrs()[0].clone(), relay_b.addrs()[0].clone()];
+    bob_device.online_on(bob_addrs.clone()).await.shutdown();
+
+    // Bob's record names A first; A is gone.
+    relay_a.shutdown();
+    let mut alice = Device::of(&alice_wallet).online(&relay_b).await;
+    let sent = send_once_known(&mut alice, address(&bob_wallet), "A was down").await;
+    assert!(matches!(sent, Event::Sent { via: Via::Mailbox, .. }), "{sent:?}");
+
+    let mut bob = bob_device.online_on(bob_addrs).await;
+    let events = drain(&mut bob, Duration::from_secs(2)).await;
+    let mail = received(&events);
+    assert_eq!(mail.len(), 1, "expected exactly one delivery, got {events:?}");
+}
+
+#[tokio::test]
+async fn a_relay_joining_late_catches_up_on_existing_records() {
+    // Bob registers before relay B exists: no push will ever carry his
+    // record to B, only reconciliation when B joins.
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let relay_a = relay(dir_a.path(), Keypair::generate_ed25519()).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let mut bob = Device::of(&bob_wallet).online(&relay_a).await;
+
+    let relay_b = federated(dir_b.path(), &[&relay_a]).await;
+    let mut alice = Device::of(&alice_wallet).online(&relay_b).await;
+    let sent = send_once_known(&mut alice, address(&bob_wallet), "found you late").await;
+    assert!(matches!(sent, Event::Sent { via: Via::Direct, .. }), "{sent:?}");
+    expect(&mut bob, |e| matches!(e, Event::Received { text, .. } if text == "found you late")).await;
 }

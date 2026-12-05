@@ -304,3 +304,36 @@ fn contact_row(h: &Harness, name: &str) -> String {
         .find(|l| l.contains(name))
         .unwrap_or_else(|| panic!("{name:?} not in the contacts list\n{screen}"))
 }
+
+#[test]
+fn a_copy_from_another_device_shows_as_ours_in_its_place() {
+    let device = PeerId::random();
+    let h = Harness::new(|m| m.add_contact(bob(), Some("bob".into())).unwrap());
+    let now = now_secs();
+    h.app.type_text("typed here");
+    h.app.press("enter");
+    // Sent on the laptop a minute earlier, its copy arriving only now.
+    h.event(Event::SentElsewhere {
+        id: wire(77),
+        to: bob(),
+        device,
+        text: "typed on the laptop".into(),
+        sent_at: now - 60,
+        received_at: now,
+    });
+
+    let screen = h.screen();
+    println!("{screen}");
+    assert!(h.line("typed on the laptop").contains(" you │ typed on the laptop"), "{screen}");
+    assert_eq!(mark(&h, "typed on the laptop"), '◇', "{screen}");
+    let (laptop, here) = (screen.find("typed on the laptop").unwrap(), screen.find("typed here").unwrap());
+    assert!(laptop < here, "in sent order\n{screen}");
+    assert!(h.receipts.borrow().is_empty(), "no read receipts for our own messages");
+
+    h.app.press("alt+i");
+    let peer = device.to_string();
+    let screen = h.screen();
+    let t = |at: u64| chrono::Local.timestamp_opt(at as i64, 0).unwrap().format("%H:%M:%S").to_string();
+    let detail = format!("sent {} from …{} · received {}", t(now - 60), &peer[peer.len() - 5..], t(now));
+    assert!(screen.contains(&detail), "{detail}\n{screen}");
+}

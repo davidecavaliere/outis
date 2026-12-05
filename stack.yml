@@ -7,3 +7,4 @@ compose: docker/compose.yaml
 routes:
   # libp2p over WebSocket: the only relay transport an HTTP proxy can route.
   relay: { subdomain: relay, port: 4002 }
+  relay2: { subdomain: relay2, port: 4002 }

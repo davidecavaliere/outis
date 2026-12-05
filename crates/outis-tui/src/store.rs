@@ -56,7 +56,8 @@ impl Store {
     }
 
     /// The conversation with `address`, device outcomes folded into
-    /// their messages. A message still `Sending` when the app last stopped never
+    /// their messages. Sorted by sent time: a copy or a mailbox letter can arrive
+    /// after messages sent later. A message still `Sending` when the app last stopped never
     /// got an answer from the engine, so it becomes `Unconfirmed`.
     pub fn history(&self, address: &Address) -> Result<Vec<Message>> {
         let path = self.history_path(address);
@@ -92,6 +93,8 @@ impl Store {
                 message.delivery = Delivery::Unconfirmed;
             }
         }
+        // Written in arrival order, shown in sending order (stable for ties).
+        messages.sort_by_key(|m| m.at);
         Ok(messages)
     }
 

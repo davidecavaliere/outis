@@ -40,6 +40,10 @@ pub enum Body {
     Text(String),
     /// About a letter this device received; `of` is that letter's id.
     Receipt { of: String, kind: ReceiptKind },
+    /// A message this wallet sent from another of its devices, so every
+    /// device shows the whole conversation. Only valid between devices of
+    /// the same address; carries the original message's id.
+    Copy { to: Address, text: String },
 }
 
 /// The plaintext inside an `Envelope`. Signed by the sender's device key and
@@ -161,6 +165,37 @@ pub enum RelayResponse {
 pub struct Mail {
     pub id: String,
     pub envelope: Envelope,
+}
+
+
+/// Relay ↔ relay: the shared directory. Relays mesh with every relay they
+/// know of and copy inbox records to each other, so a lookup on any relay
+/// finds a device registered on another. Messages never travel this way.
+///
+/// Catching up uses negentropy range-based set reconciliation: the two relays
+/// compare fingerprints of ranges of their records and narrow down to the
+/// ones that differ, so a relay already in sync costs one round trip and a
+/// relay behind by a few records receives only those.
+pub const FEDERATION_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/federation/0.2.0");
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum FederationRequest {
+    /// A reconciliation round from the relay catching up, with the relay
+    /// addresses it knows (each ending in `/p2p/<relay>`).
+    Reconcile { relays: Vec<String>, query: Bytes },
+    /// Records by id — the SHA-256 of a record's JSON, as reconciliation
+    /// names them.
+    Get(Vec<Bytes>),
+    /// Records the receiver lacks: found by reconciliation, or just changed.
+    Records(Vec<InboxRecord>),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum FederationResponse {
+    Reconcile { relays: Vec<String>, reply: Bytes },
+    Records(Vec<InboxRecord>),
+    Ok,
+    Error(String),
 }
 
 #[cfg(test)]

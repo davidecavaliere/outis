@@ -35,13 +35,13 @@ enum Command {
     /// Show this device's PeerId and the address it acts for.
     Whoami,
 
-    /// Connect to the home relay and exchange messages.
+    /// Connect to the relays and exchange messages.
     ///
     /// Type `<0x-address> <text>` on stdin to send.
     Run {
-        /// Home relay, including its /p2p/<peer-id>.
-        #[arg(long)]
-        relay: Multiaddr,
+        /// A relay to use, `/p2p/<peer-id>` optional. Repeat for several.
+        #[arg(long, required = true)]
+        relay: Vec<Multiaddr>,
 
         /// Send one message once the relay is up: <0x-address>=<text>.
         #[arg(long, value_parser = parse_send)]
@@ -134,8 +134,11 @@ fn print_event(event: Event) {
         }
         Event::Sent { id, to, device, via, .. } => info!(id = id.0, %to, %device, ?via, "sent"),
         Event::Receipt { id, from, kind, .. } => info!(%id, %from, ?kind, "receipt"),
+        Event::SentElsewhere { to, text, sent_at, .. } => {
+            println!("you → {to} [{sent_at}] (other device): {text}");
+        }
         Event::Reachable => info!("reachable"),
-        Event::Offline => warn!("home relay lost, reconnecting"),
+        Event::Offline => warn!("every relay lost, reconnecting"),
         Event::NoDevices { to, .. } => warn!(%to, "no devices known for this address"),
         Event::Undeliverable { id, to, device, reason, .. } => {
             warn!(id = id.0, %to, %device, %reason, "undeliverable")

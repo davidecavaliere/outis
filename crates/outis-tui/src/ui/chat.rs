@@ -189,13 +189,17 @@ impl Chat {
                     } else if active == Some(address) {
                         self.model.borrow_mut().mark_read(&address);
                         self.send_receipts(&address);
-                        let message = self
-                            .model
-                            .borrow()
-                            .conversation(&address)
-                            .and_then(|c| c.messages.iter().find(|m| m.id == id).cloned());
-                        if let Some(message) = message {
-                            self.append(&message);
+                        let (message, last) = {
+                            let model = self.model.borrow();
+                            let messages = model.conversation(&address).map(|c| c.messages.as_slice()).unwrap_or_default();
+                            (messages.iter().find(|m| m.id == id).cloned(), messages.last().map(|m| m.id) == Some(id))
+                        };
+                        match message {
+                            Some(message) if last => self.append(&message),
+                            // Sent before something already shown (a late copy or
+                            // mailbox letter): redraw to put it in its place.
+                            Some(_) => self.render_conversation(),
+                            None => {}
                         }
                     }
                     contacts = true;
@@ -533,10 +537,10 @@ impl Chat {
                 &self.theme,
                 &[
                     ("enter", "send"),
-                    ("alt+↑↓", "switch"),
+                    ("alt+↑↓", "chats"),
                     ("ctrl+n", "new"),
-                    ("alt+i", "details"),
-                    ("tab", "contacts"),
+                    ("alt+i", "info"),
+                    ("tab", "list"),
                     ("f1", "help"),
                     ("ctrl+q", "quit"),
                 ],
@@ -838,6 +842,7 @@ fn help_overlay(app: &App, theme: &Theme) -> View {
         .child(&Text::new(app, vec!["  ◐".fg(theme.warning), "  in their mailbox on the relay: they were offline".fg(theme.foreground)]))
         .child(&Text::new(app, vec!["  ◉".fg(theme.success), "  read on one of their devices".fg(theme.foreground)]))
         .child(&Text::new(app, vec!["  ✗".fg(theme.error), "  undeliverable; the reason is under the message".fg(theme.foreground)]))
+        .child(&Text::new(app, vec!["  ◇".fg(theme.muted), "  copy of one sent from another of your devices; its delivery shows there".fg(theme.foreground)]))
         .child(&Text::new(app, vec!["  ◐".fg(theme.muted), "  (on a received message) it waited in your mailbox".fg(theme.foreground)]));
     View::new(app)
         .absolute()

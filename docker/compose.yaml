@@ -1,7 +1,8 @@
 # One local Outis network per worktree: a relay behind the stack's Traefik at
-# relay.${SLUG}.outis.localhost, and Bob, an echo bot to talk to.
+# relay.${SLUG}.outis.localhost, a second one federated with it at
+# relay2.${SLUG}.outis.localhost, and Bob, an echo bot to talk to.
 #
-# Both build from the bind-mounted worktree with cargo, into target/docker so
+# All build from the bind-mounted worktree with cargo, into target/docker so
 # container builds never clobber the host's target/debug.
 
 x-rust: &rust
@@ -30,14 +31,42 @@ services:
       - outis-relay
       - --
       - --listen=/ip4/0.0.0.0/tcp/4002/ws
+      - --listen=/ip4/0.0.0.0/tcp/4001
       # What reservations and inbox records carry: the address the host and
       # the TUI can dial, through Traefik.
       - --external=/dns4/relay.${SLUG}.outis.localhost/tcp/${OUTIS_PORT:-8104}/ws
+      # What the other relay dials, inside the network.
+      - --external=/dns4/${SLUG}-relay/tcp/4001
       - --key-file=/app/target/docker/${SLUG}/relay.key
       - --data-dir=/app/target/docker/${SLUG}/relay-data
     networks:
       stack:
         aliases: ["${SLUG}-relay"]
+
+  # A second relay, federated with the first: register on one, be found
+  # from the other.
+  relay2:
+    <<: *rust
+    depends_on: [relay]
+    environment:
+      <<: *rust-env
+    command:
+      - cargo
+      - run
+      - --locked
+      - -p
+      - outis-relay
+      - --
+      - --listen=/ip4/0.0.0.0/tcp/4002/ws
+      - --listen=/ip4/0.0.0.0/tcp/4001
+      - --external=/dns4/relay2.${SLUG}.outis.localhost/tcp/${OUTIS_PORT:-8104}/ws
+      - --external=/dns4/${SLUG}-relay2/tcp/4001
+      - --peer=/dns4/${SLUG}-relay/tcp/4001
+      - --key-file=/app/target/docker/${SLUG}/relay2.key
+      - --data-dir=/app/target/docker/${SLUG}/relay2-data
+    networks:
+      stack:
+        aliases: ["${SLUG}-relay2"]
 
   bob:
     <<: *rust

@@ -25,6 +25,11 @@ struct Args {
     /// Inbox records and mailboxes.
     #[arg(long, default_value = "relay-data")]
     data_dir: PathBuf,
+
+    /// Relays to join the directory network through; the rest are learned
+    /// from them. `/p2p/<id>` is optional.
+    #[arg(long = "peer")]
+    peers: Vec<Multiaddr>,
 }
 
 #[tokio::main]
@@ -42,6 +47,7 @@ async fn main() -> Result<()> {
         listen: args.listen,
         external: args.external,
         data_dir: args.data_dir,
+        peers: args.peers,
     })
     .await?;
     for addr in relay.addrs() {
