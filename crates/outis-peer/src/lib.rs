@@ -342,14 +342,25 @@ fn with_peer(addr: &Multiaddr, peer: PeerId) -> Multiaddr {
     }
 }
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    relay_client: relay::client::Behaviour,
-    dcutr: dcutr::Behaviour,
-    identify: identify::Behaviour,
-    ping: ping::Behaviour,
-    direct: request_response::json::Behaviour<Direct, DirectAck>,
-    rpc: request_response::json::Behaviour<RelayRequest, RelayResponse>,
+use behaviour::{Behaviour, BehaviourEvent};
+
+mod behaviour {
+    // The derive matches on the events of behaviours that never emit any
+    // (`Infallible`), which newer rustc reports as unreachable code. Only a
+    // module-level allow reaches the code it generates.
+    #![allow(unreachable_code)]
+
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Behaviour {
+        pub(super) relay_client: relay::client::Behaviour,
+        pub(super) dcutr: dcutr::Behaviour,
+        pub(super) identify: identify::Behaviour,
+        pub(super) ping: ping::Behaviour,
+        pub(super) direct: request_response::json::Behaviour<Direct, DirectAck>,
+        pub(super) rpc: request_response::json::Behaviour<RelayRequest, RelayResponse>,
+    }
 }
 
 /// What an outstanding relay request was for.

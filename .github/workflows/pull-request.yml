@@ -28,11 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
+      # Installs the toolchain rust-toolchain.toml pins, and caches.
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
 
       # The TUI links OpenTUI's prebuilt native library, which is not in the
       # repo (vendor/ is ignored). The script pins the version the crate needs.
