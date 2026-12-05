@@ -15,14 +15,42 @@ pub const RELAY_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/relay/0.1
 
 const LETTER_DOMAIN: &str = "outis/letter/v0";
 
+/// A message id: 16 random bytes, hex. The same on every device's copy of a
+/// message, so receipts from any of them name it.
+pub fn new_message_id() -> String {
+    use chacha20poly1305::aead::rand_core::RngCore;
+    let mut bytes = [0u8; 16];
+    chacha20poly1305::aead::OsRng.fill_bytes(&mut bytes);
+    alloy_primitives::hex::encode(bytes)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptKind {
+    /// The letter reached the device. Sent for mailbox letters; a direct
+    /// letter's ack already says so.
+    Delivered,
+    /// The device's user saw it.
+    Read,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Body {
+    Text(String),
+    /// About a letter this device received; `of` is that letter's id.
+    Receipt { of: String, kind: ReceiptKind },
+}
+
 /// The plaintext inside an `Envelope`. Signed by the sender's device key and
 /// addressed to one device, so a letter lifted from one mailbox cannot be
 /// replayed to another device as if freshly sent to it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Letter {
+    pub id: String,
     pub from: Delegation,
     pub to: String,
-    pub text: String,
+    pub body: Body,
     pub sent_at: u64,
     pub public_key: Bytes,
     pub signature: Bytes,
@@ -30,25 +58,33 @@ pub struct Letter {
 
 #[derive(Serialize)]
 struct SignedLetter<'a> {
+    id: &'a str,
     from: &'a Delegation,
     to: &'a str,
-    text: &'a str,
+    body: &'a Body,
     sent_at: u64,
 }
 
 impl Letter {
-    pub fn write(keypair: &Keypair, from: Delegation, to: PeerId, text: String) -> Result<Self> {
+    pub fn write(
+        keypair: &Keypair,
+        from: Delegation,
+        to: PeerId,
+        id: String,
+        body: Body,
+    ) -> Result<Self> {
         let to = to.to_string();
         let sent_at = now();
         let signature = signed::sign(
             keypair,
             LETTER_DOMAIN,
-            &SignedLetter { from: &from, to: &to, text: &text, sent_at },
+            &SignedLetter { id: &id, from: &from, to: &to, body: &body, sent_at },
         )?;
         Ok(Self {
+            id,
             from,
             to,
-            text,
+            body,
             sent_at,
             public_key: Bytes::from(keypair.public().encode_protobuf()),
             signature,
@@ -66,7 +102,13 @@ impl Letter {
             &self.public_key,
             &sender,
             LETTER_DOMAIN,
-            &SignedLetter { from: &self.from, to: &self.to, text: &self.text, sent_at: self.sent_at },
+            &SignedLetter {
+                id: &self.id,
+                from: &self.from,
+                to: &self.to,
+                body: &self.body,
+                sent_at: self.sent_at,
+            },
             &self.signature,
         )
         .context("letter")?;
@@ -126,11 +168,43 @@ mod tests {
     use super::*;
     use crate::testing::{delegated, peer_keypair};
 
+    fn text(s: &str) -> Body {
+        Body::Text(s.into())
+    }
+
+    #[test]
+    fn rejects_a_swapped_id_or_receipt_kind() {
+        // A relay or recipient re-labelling which message a receipt is about.
+        let (keypair, from) = delegated();
+        let to = peer_keypair().public().to_peer_id();
+        let body = Body::Receipt { of: new_message_id(), kind: ReceiptKind::Delivered };
+        let letter = Letter::write(&keypair, from, to, new_message_id(), body).unwrap();
+
+        let mut other_id = letter.clone();
+        other_id.id = new_message_id();
+        assert!(other_id.verify_for(&to).is_err());
+
+        let mut upgraded = letter.clone();
+        if let Body::Receipt { kind, .. } = &mut upgraded.body {
+            *kind = ReceiptKind::Read;
+        }
+        assert!(upgraded.verify_for(&to).is_err());
+        assert!(letter.verify_for(&to).is_ok());
+    }
+
+    #[test]
+    fn message_ids_are_distinct_hex() {
+        let (a, b) = (new_message_id(), new_message_id());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
     #[test]
     fn verifies_for_its_recipient() {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let letter = Letter::write(&keypair, from.clone(), to, "hi".into()).unwrap();
+        let letter = Letter::write(&keypair, from.clone(), to, new_message_id(), text("hi")).unwrap();
         let (address, device) = letter.verify_for(&to).unwrap();
         assert_eq!(address, from.address());
         assert_eq!(device, keypair.public().to_peer_id());
@@ -140,7 +214,7 @@ mod tests {
     fn rejects_delivery_to_another_device() {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let letter = Letter::write(&keypair, from, to, "hi".into()).unwrap();
+        let letter = Letter::write(&keypair, from, to, new_message_id(), text("hi")).unwrap();
         assert!(letter.verify_for(&peer_keypair().public().to_peer_id()).is_err());
     }
 
@@ -148,8 +222,8 @@ mod tests {
     fn rejects_edited_text() {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let mut letter = Letter::write(&keypair, from, to, "pay 1".into()).unwrap();
-        letter.text = "pay 1000".into();
+        let mut letter = Letter::write(&keypair, from, to, new_message_id(), text("pay 1")).unwrap();
+        letter.body = text("pay 1000");
         assert!(letter.verify_for(&to).is_err());
     }
 
@@ -158,7 +232,7 @@ mod tests {
         // Someone holding Alice's public delegation but not her device key.
         let (_, alice) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let letter = Letter::write(&peer_keypair(), alice, to, "it's me".into()).unwrap();
+        let letter = Letter::write(&peer_keypair(), alice, to, new_message_id(), text("it's me")).unwrap();
         assert!(letter.verify_for(&to).is_err());
     }
 
@@ -169,10 +243,10 @@ mod tests {
         let public = x25519_dalek::PublicKey::from(&secret).to_bytes();
         let to = peer_keypair().public().to_peer_id();
 
-        let letter = Letter::write(&keypair, from, to, "sealed".into()).unwrap();
+        let letter = Letter::write(&keypair, from, to, new_message_id(), text("sealed")).unwrap();
         let envelope = crate::seal(&public, &letter.to_bytes().unwrap()).unwrap();
         let opened = Letter::from_bytes(&crate::open(&secret, &envelope).unwrap()).unwrap();
-        assert_eq!(opened.text, "sealed");
+        assert_eq!(opened.body, text("sealed"));
         assert!(opened.verify_for(&to).is_ok());
     }
 

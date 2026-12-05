@@ -12,6 +12,7 @@ clap.workspace = true
 futures.workspace = true
 libp2p.workspace = true
 outis-core.workspace = true
+serde.workspace = true
 x25519-dalek.workspace = true
 tokio.workspace = true
 tracing.workspace = true

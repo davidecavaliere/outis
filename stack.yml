@@ -1,0 +1,9 @@
+# stack-up config: /up, /down. Hosts are [subdomain.]<slug>.outis.localhost.
+project: outis
+proxy: traefik
+port: 8104                 # 80 is microgamma's proxy
+network: outis-dev
+compose: docker/compose.yaml
+routes:
+  # libp2p over WebSocket: the only relay transport an HTTP proxy can route.
+  relay: { subdomain: relay, port: 4002 }

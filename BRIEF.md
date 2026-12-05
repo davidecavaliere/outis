@@ -229,6 +229,23 @@ on microgamma's existing transport.
   receives, unknown address, mismatched delegation refused. The exactly-once
   test was checked by reintroducing the double-fetch bug: it fails.
 
+### Local network (stack-up: Docker + Traefik)
+
+- `stack.yml` + `docker/compose.yaml`; `/up` serves the relay at
+  `/dns4/relay.<slug>.outis.localhost/tcp/8104/ws` (slug = worktree dir,
+  `outis` for the main checkout). Port 8104 because microgamma owns 80.
+- Relay speaks WebSocket (the only libp2p transport an HTTP proxy routes by
+  host, and what the PWA will need). The peer maps `*.localhost` to loopback
+  itself (RFC 6761) because hickory, libp2p's resolver, sends it upstream;
+  WebSocket is tried before plain TCP because the DNS layer swallows
+  `/dns4/…/ws` otherwise.
+- The peer accepts a relay address without `/p2p/<id>` and learns the id on
+  connect; it redials a lost relay every 2 s and re-publishes on return
+  (`Event::Offline` / `Event::Reachable`).
+- `outis-bot` ("Bob"): echo bot at `0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`
+  (anvil key #0, dev only — the bot signs its own delegation, which a real
+  client never does). Verified: host peer → Traefik → relay → Bob → echo back.
+
 ### Still open
 
 - Relay-to-relay gossip of inbox records (lookup is home-relay only today);

@@ -12,6 +12,7 @@ use alloy_signer_local::PrivateKeySigner;
 use libp2p::identity::Keypair;
 use outis_core::{Address, Bytes, Delegation, DelegationRequest, StaticSecret};
 use outis_peer::{Config, Event, Handle, Via};
+use libp2p::Multiaddr;
 use outis_relay::Relay;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -41,12 +42,13 @@ impl Device {
 
     /// Starts the device against `relay` and waits until others can reach it.
     async fn online(&self, relay: &Relay) -> Handle {
-        let mut config = Config::new(
-            self.keypair.clone(),
-            self.secret.clone(),
-            self.delegation.clone(),
-            relay.addrs()[0].clone(),
-        );
+        self.online_at(relay.addrs()[0].clone()).await
+    }
+
+    /// Starts the device against a relay address written by hand.
+    async fn online_at(&self, relay: Multiaddr) -> Handle {
+        let mut config =
+            Config::new(self.keypair.clone(), self.secret.clone(), self.delegation.clone(), relay);
         config.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
         config.mailbox_poll = Duration::from_millis(300);
         let mut handle = outis_peer::spawn(config).unwrap();
@@ -59,17 +61,30 @@ impl Device {
     }
 }
 
-
-
 async fn relay(dir: &Path, keypair: Keypair) -> Relay {
+    relay_on(dir, keypair, "/ip4/127.0.0.1/tcp/0").await
+}
+
+async fn relay_on(dir: &Path, keypair: Keypair, listen: &str) -> Relay {
     outis_relay::spawn(outis_relay::Config {
         keypair,
-        listen: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+        listen: vec![listen.parse().unwrap()],
         external: Vec::new(),
         data_dir: dir.to_owned(),
     })
     .await
     .unwrap()
+}
+
+/// The TCP port a relay listens on.
+fn port(relay: &Relay) -> u16 {
+    relay.addrs()[0]
+        .iter()
+        .find_map(|p| match p {
+            libp2p::multiaddr::Protocol::Tcp(port) => Some(port),
+            _ => None,
+        })
+        .unwrap()
 }
 
 /// Waits for the first event matching `predicate`, skipping others.
@@ -106,6 +121,22 @@ fn address(wallet: &PrivateKeySigner) -> Address {
     wallet.address()
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// The event with its outcome time zeroed, for whole-value comparison.
+fn timeless(event: Event) -> Event {
+    match event {
+        Event::Sent { id, to, device, via, .. } => Event::Sent { id, to, device, via, at: 0 },
+        Event::NoDevices { id, to, .. } => Event::NoDevices { id, to, at: 0 },
+        Event::Undeliverable { id, to, device, reason, .. } => {
+            Event::Undeliverable { id, to, device, reason, at: 0 }
+        }
+        other => other,
+    }
+}
+
 #[tokio::test]
 async fn delivers_directly_when_both_are_online() {
     let dir = tempfile::tempdir().unwrap();
@@ -115,21 +146,52 @@ async fn delivers_directly_when_both_are_online() {
     let bob_device = Device::of(&bob_wallet);
     let mut bob = bob_device.online(&relay).await;
 
-    alice.send(address(&bob_wallet), "hello nobody");
+    let before = unix_now();
+    let id = alice.send(address(&bob_wallet), "hello nobody");
 
     let sent = expect(&mut alice, |e| matches!(e, Event::Sent { .. })).await;
     assert_eq!(
-        sent,
-        Event::Sent { to: address(&bob_wallet), device: bob_device.peer_id(), via: Via::Direct }
+        timeless(sent.clone()),
+        Event::Sent {
+            id,
+            to: address(&bob_wallet),
+            device: bob_device.peer_id(),
+            via: Via::Direct,
+            at: 0
+        }
     );
+    assert!(matches!(sent, Event::Sent { at, .. } if (before..=unix_now()).contains(&at)));
     match expect(&mut bob, |e| matches!(e, Event::Received { .. })).await {
-        Event::Received { from, text, via, .. } => {
+        Event::Received { from, text, via, sent_at, received_at, .. } => {
             assert_eq!(from, address(&alice_wallet));
             assert_eq!(text, "hello nobody");
             assert_eq!(via, Via::Direct);
+            assert!(before <= sent_at && sent_at <= received_at && received_at <= unix_now());
         }
         _ => unreachable!(),
     }
+}
+
+#[tokio::test]
+async fn outcomes_name_the_message_they_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = relay(dir.path(), Keypair::generate_ed25519()).await;
+    let bob_wallet = PrivateKeySigner::random();
+    let mut alice = Device::of(&PrivateKeySigner::random()).online(&relay).await;
+    let _bob = Device::of(&bob_wallet).online(&relay).await;
+    let nobody = address(&PrivateKeySigner::random());
+
+    // In flight together, to different fates.
+    let to_bob = alice.send(address(&bob_wallet), "one");
+    let to_nobody = alice.send(nobody, "two");
+    assert_ne!(to_bob, to_nobody);
+
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.push(expect(&mut alice, |e| matches!(e, Event::Sent { .. } | Event::NoDevices { .. })).await);
+    }
+    assert!(seen.iter().any(|e| matches!(e, Event::Sent { id, .. } if *id == to_bob)));
+    assert!(seen.iter().any(|e| matches!(e, Event::NoDevices { id, .. } if *id == to_nobody)));
 }
 
 #[tokio::test]
@@ -143,11 +205,17 @@ async fn offline_recipient_gets_mail_exactly_once_when_back() {
     bob_device.online(&relay).await.shutdown();
 
     let mut alice = Device::of(&alice_wallet).online(&relay).await;
-    alice.send(address(&bob_wallet), "written while you were away");
+    let id = alice.send(address(&bob_wallet), "written while you were away");
     let sent = expect(&mut alice, |e| matches!(e, Event::Sent { .. } | Event::Undeliverable { .. })).await;
     assert_eq!(
-        sent,
-        Event::Sent { to: address(&bob_wallet), device: bob_device.peer_id(), via: Via::Mailbox }
+        timeless(sent),
+        Event::Sent {
+            id,
+            to: address(&bob_wallet),
+            device: bob_device.peer_id(),
+            via: Via::Mailbox,
+            at: 0
+        }
     );
 
     let mut bob = bob_device.online(&relay).await;
@@ -173,7 +241,8 @@ async fn relay_stores_only_ciphertext() {
     Device::of(&bob_wallet).online(&relay).await.shutdown();
 
     let mut alice = Device::of(&PrivateKeySigner::random()).online(&relay).await;
-    alice.send(address(&bob_wallet), "the secret is 4242");
+    // Not hex: the mailbox stores ciphertext as hex, where any digit run can occur by chance.
+    alice.send(address(&bob_wallet), "the secret is xyzzy-plugh");
     expect(&mut alice, |e| matches!(e, Event::Sent { via: Via::Mailbox, .. })).await;
 
     let mut files = 0;
@@ -181,7 +250,7 @@ async fn relay_stores_only_ciphertext() {
         files += 1;
         let bytes = std::fs::read(&entry).unwrap();
         assert!(
-            !String::from_utf8_lossy(&bytes).contains("4242"),
+            !String::from_utf8_lossy(&bytes).contains("xyzzy-plugh"),
             "plaintext on the relay in {}",
             entry.display()
         );
@@ -247,10 +316,10 @@ async fn unknown_address_has_no_devices() {
     let mut alice = Device::of(&PrivateKeySigner::random()).online(&relay).await;
     let nobody = address(&PrivateKeySigner::random());
 
-    alice.send(nobody, "anyone there?");
+    let id = alice.send(nobody, "anyone there?");
     assert_eq!(
-        expect(&mut alice, |e| matches!(e, Event::NoDevices { .. })).await,
-        Event::NoDevices { to: nobody }
+        timeless(expect(&mut alice, |e| matches!(e, Event::NoDevices { .. })).await),
+        Event::NoDevices { id, to: nobody, at: 0 }
     );
 }
 
@@ -277,4 +346,109 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[tokio::test]
+async fn reaches_a_websocket_relay_by_localhost_name_without_its_id() {
+    // The local stack's shape: Traefik in front, a *.localhost host name,
+    // and a relay id the peer has never been told.
+    let dir = tempfile::tempdir().unwrap();
+    let relay = relay_on(dir.path(), Keypair::generate_ed25519(), "/ip4/127.0.0.1/tcp/0/ws").await;
+    let url: Multiaddr = format!("/dns4/relay.test.outis.localhost/tcp/{}/ws", port(&relay))
+        .parse()
+        .unwrap();
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let alice = Device::of(&alice_wallet).online_at(url.clone()).await;
+    let mut bob = Device::of(&bob_wallet).online_at(url).await;
+
+    alice.send(address(&bob_wallet), "over websocket");
+    match expect(&mut bob, |e| matches!(e, Event::Received { .. })).await {
+        Event::Received { from, text, .. } => {
+            assert_eq!(from, address(&alice_wallet));
+            assert_eq!(text, "over websocket");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn reconnects_when_the_relay_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay_key = Keypair::generate_ed25519();
+    let first = relay(dir.path(), relay_key.clone()).await;
+    let addr = first.addrs()[0].clone();
+    let listen = format!("/ip4/127.0.0.1/tcp/{}", port(&first));
+    let bob_wallet = PrivateKeySigner::random();
+    let mut bob = Device::of(&bob_wallet).online(&first).await;
+
+    first.shutdown();
+    expect(&mut bob, |e| matches!(e, Event::Offline)).await;
+
+    let _second = relay_on(dir.path(), relay_key, &listen).await;
+    expect(&mut bob, |e| matches!(e, Event::Reachable)).await;
+
+    // Reachable again for real: a new sender finds and reaches him.
+    let alice = Device::of(&PrivateKeySigner::random()).online_at(addr).await;
+    alice.send(address(&bob_wallet), "welcome back");
+    match expect(&mut bob, |e| matches!(e, Event::Received { .. })).await {
+        Event::Received { text, .. } => assert_eq!(text, "welcome back"),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn mailbox_message_comes_back_with_a_delivered_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = relay(dir.path(), Keypair::generate_ed25519()).await;
+    let bob_wallet = PrivateKeySigner::random();
+    let bob_device = Device::of(&bob_wallet);
+    bob_device.online(&relay).await.shutdown();
+
+    let mut alice = Device::of(&PrivateKeySigner::random()).online(&relay).await;
+    let id = alice.send(address(&bob_wallet), "while you were out");
+    expect(&mut alice, |e| matches!(e, Event::Sent { via: Via::Mailbox, .. })).await;
+
+    let mut bob = bob_device.online(&relay).await;
+    match expect(&mut bob, |e| matches!(e, Event::Received { .. })).await {
+        Event::Received { id: received, .. } => assert_eq!(received, id, "ids must match end to end"),
+        _ => unreachable!(),
+    }
+    match expect(&mut alice, |e| matches!(e, Event::Receipt { .. })).await {
+        Event::Receipt { id: about, from, device, kind, .. } => {
+            assert_eq!(about, id);
+            assert_eq!(from, address(&bob_wallet));
+            assert_eq!(device, bob_device.peer_id());
+            assert_eq!(kind, outis_peer::ReceiptKind::Delivered);
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn read_receipt_reaches_the_sender_and_direct_mail_needs_no_delivered_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = relay(dir.path(), Keypair::generate_ed25519()).await;
+    let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
+    let mut alice = Device::of(&alice_wallet).online(&relay).await;
+    let mut bob = Device::of(&bob_wallet).online(&relay).await;
+
+    let id = alice.send(address(&bob_wallet), "seen?");
+    let (from, device, received) = match expect(&mut bob, |e| matches!(e, Event::Received { .. })).await {
+        Event::Received { id, from, device, via, .. } => {
+            assert_eq!(via, Via::Direct);
+            (from, device, id)
+        }
+        _ => unreachable!(),
+    };
+    assert_eq!(received, id);
+    assert_eq!(from, address(&alice_wallet));
+
+    bob.mark_read(from, device, received);
+    let events = drain(&mut alice, Duration::from_secs(2)).await;
+    let receipts: Vec<_> = events.iter().filter(|e| matches!(e, Event::Receipt { .. })).collect();
+    assert_eq!(receipts.len(), 1, "expected exactly a read receipt, got {events:?}");
+    assert!(matches!(
+        receipts[0],
+        Event::Receipt { id: about, kind: outis_peer::ReceiptKind::Read, .. } if *about == id
+    ));
 }

@@ -112,7 +112,7 @@ async fn main() -> Result<()> {
                     line = stdin.next_line(), if stdin_open => match line? {
                         Some(line) => match line.trim().split_once(' ') {
                             Some((to, text)) => match to.parse() {
-                                Ok(to) => peer.send(to, text),
+                                Ok(to) => { peer.send(to, text); }
                                 Err(error) => warn!(%error, "not a wallet address"),
                             },
                             None => warn!("usage: <0x-address> <text>"),
@@ -132,9 +132,13 @@ fn print_event(event: Event) {
             let via = if via == Via::Mailbox { " (mailbox)" } else { "" };
             println!("{from} [{sent_at}]{via}: {text}");
         }
-        Event::Sent { to, device, via } => info!(%to, %device, ?via, "sent"),
+        Event::Sent { id, to, device, via, .. } => info!(id = id.0, %to, %device, ?via, "sent"),
+        Event::Receipt { id, from, kind, .. } => info!(%id, %from, ?kind, "receipt"),
         Event::Reachable => info!("reachable"),
-        Event::NoDevices { to } => warn!(%to, "no devices known for this address"),
-        Event::Undeliverable { to, device, reason } => warn!(%to, %device, %reason, "undeliverable"),
+        Event::Offline => warn!("home relay lost, reconnecting"),
+        Event::NoDevices { to, .. } => warn!(%to, "no devices known for this address"),
+        Event::Undeliverable { id, to, device, reason, .. } => {
+            warn!(id = id.0, %to, %device, %reason, "undeliverable")
+        }
     }
 }

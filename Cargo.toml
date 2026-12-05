@@ -13,6 +13,7 @@ libp2p = { version = "0.57", features = [
   "tokio",
   "tcp",
   "quic",
+  "websocket",
   "dns",
   "noise",
   "yamux",
@@ -30,7 +31,7 @@ libp2p = { version = "0.57", features = [
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "io-std", "io-util", "time"] }
 futures = "0.3"
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

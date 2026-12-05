@@ -66,7 +66,7 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     let store = Store::open(&config.data_dir)?;
     info!(records = store.record_count(), data = %config.data_dir.display(), "store open");
 
-    let mut swarm = build_swarm(config.keypair)?;
+    let mut swarm = build_swarm(config.keypair).await?;
     let peer_id = *swarm.local_peer_id();
     for addr in &config.listen {
         swarm.listen_on(addr.clone())?;
@@ -205,12 +205,16 @@ fn on_relay_event(event: relay::Event) {
     }
 }
 
-fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
+/// TCP, QUIC and WebSocket. WebSocket is what an HTTP reverse proxy (the
+/// local stack's Traefik) can route by host, and what browsers can dial.
+async fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(tcp::Config::default(), noise::Config::new, yamux::Config::default)?
         .with_quic()
         .with_dns()?
+        .with_websocket(noise::Config::new, yamux::Config::default)
+        .await?
         .with_behaviour(|keypair| Behaviour {
             ping: ping::Behaviour::default(),
             identify: identify::Behaviour::new(

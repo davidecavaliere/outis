@@ -1,0 +1,63 @@
+# One local Outis network per worktree: a relay behind the stack's Traefik at
+# relay.${SLUG}.outis.localhost, and Bob, an echo bot to talk to.
+#
+# Both build from the bind-mounted worktree with cargo, into target/docker so
+# container builds never clobber the host's target/debug.
+
+x-rust: &rust
+  image: rust:1-bookworm
+  restart: unless-stopped
+  user: "${UID:-1000}:${GID:-1000}"
+  working_dir: /app
+  volumes:
+    - ..:/app
+
+x-rust-env: &rust-env
+  CARGO_HOME: /app/target/docker/cargo
+  CARGO_TARGET_DIR: /app/target/docker/target
+  RUST_LOG: info
+
+services:
+  relay:
+    <<: *rust
+    environment:
+      <<: *rust-env
+    command:
+      - cargo
+      - run
+      - --locked
+      - -p
+      - outis-relay
+      - --
+      - --listen=/ip4/0.0.0.0/tcp/4002/ws
+      # What reservations and inbox records carry: the address the host and
+      # the TUI can dial, through Traefik.
+      - --external=/dns4/relay.${SLUG}.outis.localhost/tcp/${OUTIS_PORT:-8104}/ws
+      - --key-file=/app/target/docker/${SLUG}/relay.key
+      - --data-dir=/app/target/docker/${SLUG}/relay-data
+    networks:
+      stack:
+        aliases: ["${SLUG}-relay"]
+
+  bob:
+    <<: *rust
+    depends_on: [relay]
+    environment:
+      <<: *rust-env
+      XDG_DATA_HOME: /app/target/docker/${SLUG}/bob
+      # Inside the network Bob dials the relay by its alias; he publishes the
+      # Traefik address so peers on the host can reach his mailbox.
+      OUTIS_BOT_RELAY: /dns4/${SLUG}-relay/tcp/4002/ws
+      OUTIS_BOT_ADVERTISE: /dns4/relay.${SLUG}.outis.localhost/tcp/${OUTIS_PORT:-8104}/ws
+      # Anvil's well-known account #0 — public, dev only. Bob is always
+      # 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266.
+      OUTIS_BOT_WALLET_KEY: ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+    command: [cargo, run, --locked, -p, outis-bot, --, --profile=bob]
+    networks:
+      stack:
+        aliases: ["${SLUG}-bob"]
+
+networks:
+  stack:
+    name: outis-dev
+    external: true

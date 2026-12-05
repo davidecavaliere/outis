@@ -80,6 +80,9 @@ pub fn load_or_create_keypair(path: &Path) -> Result<Keypair> {
 }
 
 fn write_secret(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
     OpenOptions::new()
         .write(true)
         .create_new(true)
