@@ -17,8 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use libp2p::PeerId;
-use outis_core::wire::Mail;
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
+use outis_core::wire::Mail;
 use outis_core::{Address, Envelope, InboxRecord};
 use sha2::{Digest, Sha256};
 use tracing::warn;

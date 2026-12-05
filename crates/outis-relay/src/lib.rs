@@ -30,11 +30,11 @@ use libp2p::{
     Multiaddr, PeerId, Swarm, SwarmBuilder, autonat, identify, noise, ping, relay, tcp, yamux,
 };
 use negentropy::Id;
-use outis_core::{Bytes, InboxRecord};
 use outis_core::wire::{
-    FEDERATION_PROTOCOL, FederationRequest, FederationResponse, RELAY_PROTOCOL,
-    RelayRequest, RelayResponse,
+    FEDERATION_PROTOCOL, FederationRequest, FederationResponse, RELAY_PROTOCOL, RelayRequest,
+    RelayResponse,
 };
+use outis_core::{Bytes, InboxRecord};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -202,10 +202,9 @@ impl Node {
                 let response = self.on_rpc(peer, request);
                 let _ = self.swarm.behaviour_mut().rpc.send_response(channel, response);
             }
-            SwarmEvent::Behaviour(BehaviourEvent::Rpc(request_response::Event::InboundFailure {
-                error,
-                ..
-            })) => warn!(%error, "rpc failed"),
+            SwarmEvent::Behaviour(BehaviourEvent::Rpc(
+                request_response::Event::InboundFailure { error, .. },
+            )) => warn!(%error, "rpc failed"),
             SwarmEvent::Behaviour(BehaviourEvent::Federation(event)) => self.on_federation(event),
             SwarmEvent::IncomingConnectionError { error, .. } => {
                 debug!(%error, "incoming connection failed");
@@ -250,14 +249,18 @@ impl Node {
         })
     }
 
-    fn on_federation(&mut self, event: request_response::Event<FederationRequest, FederationResponse>) {
+    fn on_federation(
+        &mut self,
+        event: request_response::Event<FederationRequest, FederationResponse>,
+    ) {
         use request_response::{Event as Rr, Message};
         match event {
             Rr::Message { peer, message: Message::Request { request, channel, .. }, .. } => {
                 let response = self.on_federation_request(peer, request);
                 let _ = self.swarm.behaviour_mut().federation.send_response(channel, response);
             }
-            Rr::Message { peer, message: Message::Response { response, .. }, .. } => match response {
+            Rr::Message { peer, message: Message::Response { response, .. }, .. } => match response
+            {
                 FederationResponse::Reconcile { relays, reply } => {
                     self.learn_relays(peer, relays);
                     self.reconcile_step(peer, &reply);
@@ -279,7 +282,11 @@ impl Node {
         }
     }
 
-    fn on_federation_request(&mut self, peer: PeerId, request: FederationRequest) -> FederationResponse {
+    fn on_federation_request(
+        &mut self,
+        peer: PeerId,
+        request: FederationRequest,
+    ) -> FederationResponse {
         match request {
             // The other relay drives the reconciliation, and sends what it
             // finds this one lacks; this side only answers.
@@ -297,8 +304,7 @@ impl Node {
                 }
             }
             FederationRequest::Get(ids) => {
-                let ids: Vec<Id> =
-                    ids.iter().filter_map(|id| Id::from_slice(id).ok()).collect();
+                let ids: Vec<Id> = ids.iter().filter_map(|id| Id::from_slice(id).ok()).collect();
                 match self.store.by_ids(&ids) {
                     Ok(records) => FederationResponse::Records(records),
                     Err(error) => FederationResponse::Error(error.to_string()),
@@ -320,7 +326,8 @@ impl Node {
     }
 
     fn send_reconcile(&mut self, relay: PeerId, query: Vec<u8>) {
-        let request = FederationRequest::Reconcile { relays: self.known_relays(), query: query.into() };
+        let request =
+            FederationRequest::Reconcile { relays: self.known_relays(), query: query.into() };
         self.swarm.behaviour_mut().federation.send_request(&relay, request);
     }
 

@@ -68,7 +68,15 @@ fn main() -> Result<()> {
         let keypair = keypair.clone();
         let secret = secret.clone();
         move |app: &App, delegation: Delegation| -> Result<()> {
-            start_chat(app, &runtime, &profile, keypair.clone(), secret.clone(), delegation, relay.clone())
+            start_chat(
+                app,
+                &runtime,
+                &profile,
+                keypair.clone(),
+                secret.clone(),
+                delegation,
+                relay.clone(),
+            )
         }
     };
 

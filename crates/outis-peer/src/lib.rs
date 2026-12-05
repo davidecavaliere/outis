@@ -21,7 +21,6 @@
 //! Frontends (the CLI today, the TUI and PWA later) drive it through
 //! [`Handle`]: commands in, [`Event`]s out.
 
-
 mod loopback;
 
 use std::collections::HashMap;
@@ -109,7 +108,6 @@ impl Config {
     }
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Via {
     Direct,
@@ -121,7 +119,9 @@ pub use outis_core::wire::ReceiptKind;
 /// A message's id: random, signed into the letter, the same on every
 /// device's copy and stable across restarts — sender and recipients name the
 /// message by it, and receipts refer to it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(transparent)]
 pub struct MessageId(pub String);
 
@@ -279,10 +279,7 @@ impl Sender {
 /// Validates the keys against the delegation and starts the peer.
 pub fn spawn(config: Config) -> Result<Handle> {
     let me = config.keypair.public().to_peer_id();
-    config
-        .delegation
-        .verify_for(&me)
-        .context("delegation does not match this device's key")?;
+    config.delegation.verify_for(&me).context("delegation does not match this device's key")?;
     ensure!(
         config.delegation.encryption_key()?
             == x25519_dalek::PublicKey::from(&config.secret).to_bytes(),
@@ -318,10 +315,7 @@ pub fn spawn(config: Config) -> Result<Handle> {
     let task = tokio::spawn(peer.event_loop(commands, config.mailbox_poll));
     Ok(Handle {
         peer_id: me,
-        sender: Sender {
-            commands: commands_tx,
-            task: std::sync::Arc::new(task),
-        },
+        sender: Sender { commands: commands_tx, task: std::sync::Arc::new(task) },
         events: events_rx,
     })
 }
@@ -347,7 +341,6 @@ fn with_peer(addr: &Multiaddr, peer: PeerId) -> Multiaddr {
         None => addr.clone().with(Protocol::P2p(peer)),
     }
 }
-
 
 #[derive(NetworkBehaviour)]
 struct Behaviour {
@@ -693,7 +686,14 @@ impl Peer {
         self.request(relay, request, RpcOp::Deposit(Deposit { outgoing }));
     }
 
-    fn undeliverable(&self, id: MessageId, to: Address, device: PeerId, reason: String, silent: bool) {
+    fn undeliverable(
+        &self,
+        id: MessageId,
+        to: Address,
+        device: PeerId,
+        reason: String,
+        silent: bool,
+    ) {
         if silent {
             info!(%to, %device, %reason, "receipt or copy undeliverable");
         } else {
@@ -749,10 +749,8 @@ impl Peer {
     fn on_event(&mut self, event: SwarmEvent<BehaviourEvent>) {
         match event {
             SwarmEvent::ConnectionEstablished { peer_id, endpoint, connection_id, .. } => {
-                if let Some(link) = self
-                    .links
-                    .iter_mut()
-                    .find(|l| l.id.is_none() && l.dial == Some(connection_id))
+                if let Some(link) =
+                    self.links.iter_mut().find(|l| l.id.is_none() && l.dial == Some(connection_id))
                 {
                     info!(relay = %peer_id, "learned relay id");
                     link.id = Some(peer_id);
@@ -774,8 +772,7 @@ impl Peer {
             }
             SwarmEvent::OutgoingConnectionError { connection_id, peer_id, error } => {
                 info!(?peer_id, %error, "dial failed");
-                if let Some(index) = self.links.iter().position(|l| l.dial == Some(connection_id))
-                {
+                if let Some(index) = self.links.iter().position(|l| l.dial == Some(connection_id)) {
                     self.lost(index);
                 }
             }
@@ -801,21 +798,24 @@ impl Peer {
             }
 
             SwarmEvent::Behaviour(BehaviourEvent::RelayClient(
-                relay::client::Event::ReservationReqAccepted { relay_peer_id, renewal: false, .. },
+                relay::client::Event::ReservationReqAccepted {
+                    relay_peer_id, renewal: false, ..
+                },
             )) => {
                 if let Some(index) = self.link_of(relay_peer_id) {
                     self.on_reserved(index);
                 }
             }
 
-            SwarmEvent::Behaviour(BehaviourEvent::Dcutr(dcutr::Event { remote_peer_id, result })) => {
-                match result {
-                    Ok(_) => info!(peer = %remote_peer_id, "hole punched: now direct"),
-                    Err(error) => {
-                        info!(peer = %remote_peer_id, %error, "hole punch failed, staying relayed")
-                    }
+            SwarmEvent::Behaviour(BehaviourEvent::Dcutr(dcutr::Event {
+                remote_peer_id,
+                result,
+            })) => match result {
+                Ok(_) => info!(peer = %remote_peer_id, "hole punched: now direct"),
+                Err(error) => {
+                    info!(peer = %remote_peer_id, %error, "hole punch failed, staying relayed")
                 }
-            }
+            },
 
             SwarmEvent::Behaviour(BehaviourEvent::Direct(event)) => self.on_direct(event),
             SwarmEvent::Behaviour(BehaviourEvent::Rpc(event)) => self.on_rpc(event),

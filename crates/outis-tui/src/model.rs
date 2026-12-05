@@ -74,7 +74,9 @@ pub enum Outcome {
     Direct,
     /// Accepted by the device's relay.
     Mailbox,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 }
 
 /// Everything known about a sent message at one device. Times are Unix
@@ -240,8 +242,14 @@ pub enum Change {
     /// The list itself: a contact added, renamed, reordered, or unread.
     Contacts,
     /// A message appended to this conversation.
-    Message { address: Address, id: u64 },
-    Delivery { address: Address, id: u64 },
+    Message {
+        address: Address,
+        id: u64,
+    },
+    Delivery {
+        address: Address,
+        id: u64,
+    },
     /// Persisting failed; the state in memory is still right.
     Error(String),
 }
@@ -272,8 +280,13 @@ impl Model {
             max_id = messages.iter().map(|m| m.id).max().unwrap_or(0).max(max_id);
             conversations.push(Conversation { contact, messages, unread: 0 });
         }
-        let mut model =
-            Self { me, store, conn: Conn::Connecting, conversations, next_id: max_id.max(now_micros()) + 1 };
+        let mut model = Self {
+            me,
+            store,
+            conn: Conn::Connecting,
+            conversations,
+            next_id: max_id.max(now_micros()) + 1,
+        };
         model.sort();
         Ok(model)
     }
@@ -393,7 +406,10 @@ impl Model {
                 self.update(&to, &id, |m| {
                     let device = device.to_string();
                     // Keep receipts that may already have come in.
-                    let mut entry = m.device(&device).cloned().unwrap_or_else(|| DeviceOutcome::new(None, outcome.clone(), at));
+                    let mut entry = m
+                        .device(&device)
+                        .cloned()
+                        .unwrap_or_else(|| DeviceOutcome::new(None, outcome.clone(), at));
                     entry.device = Some(device);
                     entry.outcome = outcome;
                     entry.at = at;
@@ -404,7 +420,11 @@ impl Model {
                 DeviceOutcome::new(Some(device.to_string()), Outcome::Failed { reason }, at)
             }),
             Event::NoDevices { id, to, at } => self.update(&to, &id, |_| {
-                DeviceOutcome::new(None, Outcome::Failed { reason: "no device has registered this address".into() }, at)
+                DeviceOutcome::new(
+                    None,
+                    Outcome::Failed { reason: "no device has registered this address".into() },
+                    at,
+                )
             }),
             Event::Receipt { id, from, device, kind, at } => self.update(&from, &id, |m| {
                 let device = device.to_string();
@@ -415,8 +435,10 @@ impl Model {
                     ReceiptKind::Delivered => Outcome::Mailbox,
                     ReceiptKind::Read => Outcome::Direct,
                 };
-                let mut entry =
-                    m.device(&device).cloned().unwrap_or_else(|| DeviceOutcome::new(Some(device), route, at));
+                let mut entry = m
+                    .device(&device)
+                    .cloned()
+                    .unwrap_or_else(|| DeviceOutcome::new(Some(device), route, at));
                 match kind {
                     ReceiptKind::Delivered => entry.delivered_at = entry.delivered_at.or(Some(at)),
                     ReceiptKind::Read => entry.read_at = entry.read_at.or(Some(at)),
@@ -449,7 +471,12 @@ impl Model {
     /// Files a message that reached this device (theirs, or a copy of ours)
     /// under `peer`, creating the contact if needed, in sent order. One whose
     /// wire id is already there is dropped: nothing shows twice.
-    fn arrive(&mut self, peer: Address, unread: bool, message: impl FnOnce(u64) -> Message) -> Vec<Change> {
+    fn arrive(
+        &mut self,
+        peer: Address,
+        unread: bool,
+        message: impl FnOnce(u64) -> Message,
+    ) -> Vec<Change> {
         let mut changes = Vec::new();
         if self.conversation(&peer).is_none()
             && let Err(error) = self.add_contact(peer, None)
@@ -485,7 +512,10 @@ impl Model {
         entry: impl FnOnce(&Message) -> DeviceOutcome,
     ) -> Vec<Change> {
         let Some(message) = self.conversation_mut(peer).and_then(|c| {
-            c.messages.iter_mut().rev().find(|m| m.dir == Dir::Out && m.wire_id.as_ref() == Some(wire_id))
+            c.messages
+                .iter_mut()
+                .rev()
+                .find(|m| m.dir == Dir::Out && m.wire_id.as_ref() == Some(wire_id))
         }) else {
             return Vec::new();
         };
@@ -507,7 +537,9 @@ impl Model {
 
     fn sort(&mut self) {
         self.conversations.sort_by(|a, b| {
-            b.last_activity().cmp(&a.last_activity()).then_with(|| a.contact.name().cmp(&b.contact.name()))
+            b.last_activity()
+                .cmp(&a.last_activity())
+                .then_with(|| a.contact.name().cmp(&b.contact.name()))
         });
     }
 
@@ -580,15 +612,30 @@ mod tests {
         model.on_event(Event::Sent { id: wire(5), to: bob, device, via: Via::Mailbox, at: 10 });
 
         let mut model = Model::load(address(0xaa), Store::new(dir.path()).unwrap()).unwrap();
-        model.on_event(Event::Receipt { id: wire(5), from: bob, device, kind: ReceiptKind::Delivered, at: 20 });
+        model.on_event(Event::Receipt {
+            id: wire(5),
+            from: bob,
+            device,
+            kind: ReceiptKind::Delivered,
+            at: 20,
+        });
         assert_eq!(message(&model, bob, id).delivery, Delivery::Direct, "on the device now");
-        model.on_event(Event::Receipt { id: wire(5), from: bob, device, kind: ReceiptKind::Read, at: 30 });
+        model.on_event(Event::Receipt {
+            id: wire(5),
+            from: bob,
+            device,
+            kind: ReceiptKind::Read,
+            at: 30,
+        });
 
         let reloaded = Model::load(address(0xaa), Store::new(dir.path()).unwrap()).unwrap();
         let sent = message(&reloaded, bob, id);
         assert_eq!(sent.delivery, Delivery::Read);
         let entry = &sent.devices[0];
-        assert_eq!((entry.outcome.clone(), entry.at, entry.delivered_at, entry.read_at), (Outcome::Mailbox, 10, Some(20), Some(30)));
+        assert_eq!(
+            (entry.outcome.clone(), entry.at, entry.delivered_at, entry.read_at),
+            (Outcome::Mailbox, 10, Some(20), Some(30))
+        );
     }
 
     #[test]
@@ -598,9 +645,21 @@ mod tests {
         let (laptop, phone) = (PeerId::random(), PeerId::random());
         let id = model.compose(bob, "hi".into(), wire(7)).unwrap();
 
-        model.on_event(Event::Undeliverable { id: wire(7), to: bob, device: laptop, reason: "gone".into(), at: 1 });
+        model.on_event(Event::Undeliverable {
+            id: wire(7),
+            to: bob,
+            device: laptop,
+            reason: "gone".into(),
+            at: 1,
+        });
         assert_eq!(message(&model, bob, id).delivery, Delivery::Failed { reason: "gone".into() });
-        model.on_event(Event::Sent { id: wire(7), to: bob, device: phone, via: Via::Mailbox, at: 2 });
+        model.on_event(Event::Sent {
+            id: wire(7),
+            to: bob,
+            device: phone,
+            via: Via::Mailbox,
+            at: 2,
+        });
         assert_eq!(message(&model, bob, id).delivery, Delivery::Mailbox);
         assert_eq!(message(&model, bob, id).devices.len(), 2);
     }
@@ -639,7 +698,10 @@ mod tests {
 
         let mut reloaded = Model::load(address(0xaa), Store::new(dir.path()).unwrap()).unwrap();
         let received = &reloaded.conversation(&carol).unwrap().messages[0];
-        assert_eq!((received.text.as_str(), received.at, received.received_at), ("hey", 5, Some(9)));
+        assert_eq!(
+            (received.text.as_str(), received.at, received.received_at),
+            ("hey", 5, Some(9))
+        );
         assert!(reloaded.take_unreceipted(&carol).is_empty(), "no second receipt after a restart");
     }
 
@@ -683,6 +745,9 @@ mod tests {
             reloaded.conversation(&dave).unwrap().messages.iter().map(|m| m.text.clone()).collect();
         assert_eq!(texts, ["earlier", "later"]);
         assert_eq!(reloaded.conversation(&dave).unwrap().messages[1].delivery, Delivery::Elsewhere);
-        assert!(reloaded.on_event(copy(2, "earlier", 10)).is_empty(), "still deduped after a restart");
+        assert!(
+            reloaded.on_event(copy(2, "earlier", 10)).is_empty(),
+            "still deduped after a restart"
+        );
     }
 }

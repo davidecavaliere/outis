@@ -96,7 +96,11 @@ impl Harness {
     /// The rendered line containing `needle`.
     fn line(&self, needle: &str) -> String {
         let screen = self.screen();
-        screen.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("no line with {needle:?} in\n{screen}")).to_owned()
+        screen
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no line with {needle:?} in\n{screen}"))
+            .to_owned()
     }
 }
 
@@ -126,11 +130,23 @@ fn conversation_shows_each_delivery_state() {
 
     // Answers out of send order: each lands on its own message by id.
     let now = now_secs();
-    h.event(Event::Undeliverable { id: wire(3), to: bob(), device, reason: "relay refused".into(), at: now });
+    h.event(Event::Undeliverable {
+        id: wire(3),
+        to: bob(),
+        device,
+        reason: "relay refused".into(),
+        at: now,
+    });
     h.event(Event::Sent { id: wire(2), to: bob(), device, via: Via::Mailbox, at: now });
     h.event(Event::Sent { id: wire(1), to: bob(), device, via: Via::Direct, at: now });
     h.event(Event::Sent { id: wire(5), to: bob(), device, via: Via::Mailbox, at: now });
-    h.event(Event::Receipt { id: wire(5), from: bob(), device, kind: ReceiptKind::Delivered, at: now });
+    h.event(Event::Receipt {
+        id: wire(5),
+        from: bob(),
+        device,
+        kind: ReceiptKind::Delivered,
+        at: now,
+    });
     h.event(Event::Receipt { id: wire(5), from: bob(), device, kind: ReceiptKind::Read, at: now });
     h.event(Event::Received {
         id: wire(42),
@@ -153,7 +169,11 @@ fn conversation_shows_each_delivery_state() {
     assert!(h.line("echo: went direct").contains(" bob │ echo"), "{screen}");
     assert!(h.line(" bob · 0xf39F").contains("Contacts"), "title names the contact\n{screen}");
     assert!(!screen.contains("sent "), "details are off by default\n{screen}");
-    assert_eq!(*h.receipts.borrow(), vec![Seen { from: bob(), device, id: wire(42) }], "shown, so receipted");
+    assert_eq!(
+        *h.receipts.borrow(),
+        vec![Seen { from: bob(), device, id: wire(42) }],
+        "shown, so receipted"
+    );
 
     h.app.press("alt+i");
     let screen = h.screen();
@@ -268,7 +288,8 @@ fn onboarding_links_the_device_with_a_wallet_signature() {
     assert_eq!(request.address, wallet.address());
 
     // A signature by some other wallet is refused and nothing is stored.
-    let stranger = PrivateKeySigner::random().sign_message_sync(request.message().as_bytes()).unwrap();
+    let stranger =
+        PrivateKeySigner::random().sign_message_sync(request.message().as_bytes()).unwrap();
     app.paste(&format!("0x{}", alloy_primitives_hex(&stranger.as_bytes())));
     app.press("enter");
     assert!(app.render().text().contains("is not"), "{}", app.render().text());
@@ -326,14 +347,17 @@ fn a_copy_from_another_device_shows_as_ours_in_its_place() {
     println!("{screen}");
     assert!(h.line("typed on the laptop").contains(" you │ typed on the laptop"), "{screen}");
     assert_eq!(mark(&h, "typed on the laptop"), '◇', "{screen}");
-    let (laptop, here) = (screen.find("typed on the laptop").unwrap(), screen.find("typed here").unwrap());
+    let (laptop, here) =
+        (screen.find("typed on the laptop").unwrap(), screen.find("typed here").unwrap());
     assert!(laptop < here, "in sent order\n{screen}");
     assert!(h.receipts.borrow().is_empty(), "no read receipts for our own messages");
 
     h.app.press("alt+i");
     let peer = device.to_string();
     let screen = h.screen();
-    let t = |at: u64| chrono::Local.timestamp_opt(at as i64, 0).unwrap().format("%H:%M:%S").to_string();
-    let detail = format!("sent {} from …{} · received {}", t(now - 60), &peer[peer.len() - 5..], t(now));
+    let t =
+        |at: u64| chrono::Local.timestamp_opt(at as i64, 0).unwrap().format("%H:%M:%S").to_string();
+    let detail =
+        format!("sent {} from …{} · received {}", t(now - 60), &peer[peer.len() - 5..], t(now));
     assert!(screen.contains(&detail), "{detail}\n{screen}");
 }

@@ -15,8 +15,7 @@ pub fn peer_keypair() -> Keypair {
 pub fn delegated() -> (Keypair, Delegation) {
     let keypair = peer_keypair();
     let wallet = PrivateKeySigner::random();
-    let request =
-        DelegationRequest::new(wallet.address(), keypair.public().to_peer_id(), [9; 32]);
+    let request = DelegationRequest::new(wallet.address(), keypair.public().to_peer_id(), [9; 32]);
     let signature = wallet.sign_message_sync(request.message().as_bytes()).unwrap();
     let delegation = request.complete(Bytes::from(signature.as_bytes().to_vec())).unwrap();
     (keypair, delegation)

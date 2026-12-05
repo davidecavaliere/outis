@@ -26,9 +26,15 @@ pub struct Store {
 enum Line {
     Message(Message),
     /// The latest of what is known about one device; replaces earlier lines.
-    Outcome { id: u64, outcome: DeviceOutcome },
+    Outcome {
+        id: u64,
+        outcome: DeviceOutcome,
+    },
     /// A received message was shown and receipted.
-    Read { id: u64, at: u64 },
+    Read {
+        id: u64,
+        at: u64,
+    },
 }
 
 impl Store {
@@ -43,7 +49,8 @@ impl Store {
         if !path.exists() {
             return Ok(Vec::new());
         }
-        let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text =
+            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
@@ -106,7 +113,12 @@ impl Store {
         self.append(address, &Line::Read { id, at })
     }
 
-    pub fn append_outcome(&self, address: &Address, id: u64, outcome: &DeviceOutcome) -> Result<()> {
+    pub fn append_outcome(
+        &self,
+        address: &Address,
+        id: u64,
+        outcome: &DeviceOutcome,
+    ) -> Result<()> {
         self.append(address, &Line::Outcome { id, outcome: outcome.clone() })
     }
 
@@ -158,12 +170,26 @@ mod tests {
         let laptop = DeviceOutcome::new(Some("laptop".into()), Outcome::Direct, 102);
         store.append_outcome(&bob(), 1, &phone).unwrap();
         store.append_outcome(&bob(), 1, &laptop).unwrap();
-        store.append_message(&bob(), &Message::incoming(
-                3,
-                Received { id: wire(3), device: libp2p::PeerId::random(), text: "echo: hi".into(), sent_at: 102, received_at: 105 },
-                Delivery::Mailbox,
-            )).unwrap();
-        let path = dir.path().join("history").join(format!("{}.jsonl", format!("{:#x}", bob()).to_lowercase()));
+        store
+            .append_message(
+                &bob(),
+                &Message::incoming(
+                    3,
+                    Received {
+                        id: wire(3),
+                        device: libp2p::PeerId::random(),
+                        text: "echo: hi".into(),
+                        sent_at: 102,
+                        received_at: 105,
+                    },
+                    Delivery::Mailbox,
+                ),
+            )
+            .unwrap();
+        let path = dir
+            .path()
+            .join("history")
+            .join(format!("{}.jsonl", format!("{:#x}", bob()).to_lowercase()));
         OpenOptions::new().append(true).open(path).unwrap().write_all(b"{\"kind\":\"mess").unwrap();
 
         let history = store.history(&bob()).unwrap();

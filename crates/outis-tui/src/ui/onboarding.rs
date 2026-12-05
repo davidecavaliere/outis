@@ -49,7 +49,12 @@ pub fn mount(app: &App, device: Device, on_linked: OnLinked) -> Result<()> {
         .row()
         .height(1)
         .child(&Text::new(app, " outis ").fg(theme.accent).bold())
-        .child(&Text::new(app, format!("device {}", device.peer_id)).fg(theme.muted).truncate(true).grow(1.0));
+        .child(
+            &Text::new(app, format!("device {}", device.peer_id))
+                .fg(theme.muted)
+                .truncate(true)
+                .grow(1.0),
+        );
 
     let intro = Text::new(
         app,
@@ -58,7 +63,9 @@ pub fn mount(app: &App, device: Device, on_linked: OnLinked) -> Result<()> {
     )
     .fg(theme.muted);
     let address_label = Text::new(app, "");
-    let address = Input::new(app).placeholder("0x… the wallet this device will act for").margin_edge(Edge::Left, 3);
+    let address = Input::new(app)
+        .placeholder("0x… the wallet this device will act for")
+        .margin_edge(Edge::Left, 3);
     let message_label = Text::new(app, "");
     let message = Text::new(app, "").selectable(true);
     let message_box = View::new(app)
@@ -93,9 +100,9 @@ pub fn mount(app: &App, device: Device, on_linked: OnLinked) -> Result<()> {
         .child(&Text::new(app, ""))
         .child(&status);
 
-    app.root()
-        .add(&header)
-        .add(&View::new(app).grow(1.0).justify(Justify::Center).align_items(Align::Center).child(&panel));
+    app.root().add(&header).add(
+        &View::new(app).grow(1.0).justify(Justify::Center).align_items(Align::Center).child(&panel),
+    );
 
     let screen = Rc::new(Screen {
         device,
@@ -131,8 +138,11 @@ pub fn mount(app: &App, device: Device, on_linked: OnLinked) -> Result<()> {
         let screen = screen.clone();
         move |cx, value| match value.trim().parse::<Address>() {
             Ok(address) => {
-                let request =
-                    DelegationRequest::new(address, screen.device.peer_id, screen.device.encryption_key);
+                let request = DelegationRequest::new(
+                    address,
+                    screen.device.peer_id,
+                    screen.device.encryption_key,
+                );
                 if let Err(error) = screen.device.profile.save_pending_request(&request) {
                     return screen.error(format!("cannot save the request: {error:#}"));
                 }
@@ -206,7 +216,12 @@ impl Screen {
     fn ask_address(&self) {
         *self.request.borrow_mut() = None;
         self.step(&self.address_label, "1", "Wallet address", Step::Active);
-        self.step(&self.message_label, "2", "Sign this message with personal_sign (EIP-191)", Step::Waiting);
+        self.step(
+            &self.message_label,
+            "2",
+            "Sign this message with personal_sign (EIP-191)",
+            Step::Waiting,
+        );
         self.step(&self.signature_label, "3", "Paste the signature", Step::Waiting);
         self.message.set_text("appears once the address is in".fg(self.theme.muted));
         self.message_box.border_color(self.theme.border);
@@ -222,7 +237,12 @@ impl Screen {
             &format!("Wallet address  {}", short_address(&request.address)),
             Step::Done,
         );
-        self.step(&self.message_label, "2", "Sign this message with personal_sign (EIP-191)", Step::Active);
+        self.step(
+            &self.message_label,
+            "2",
+            "Sign this message with personal_sign (EIP-191)",
+            Step::Active,
+        );
         self.step(&self.signature_label, "3", "Paste the signature", Step::Active);
         self.message.set_text(request.message());
         self.message_box.border_color(self.theme.accent);
@@ -230,32 +250,36 @@ impl Screen {
         if fresh {
             self.copy(app);
         } else {
-            self.status.set_text(
-                vec![
-                    "Resumed the request from last time. ".fg(self.theme.muted),
-                    "ctrl+y".fg(self.theme.accent),
-                    " copies the message again, ".fg(self.theme.muted),
-                    "esc".fg(self.theme.accent),
-                    " starts over.".fg(self.theme.muted),
-                ],
-            );
+            self.status.set_text(vec![
+                "Resumed the request from last time. ".fg(self.theme.muted),
+                "ctrl+y".fg(self.theme.accent),
+                " copies the message again, ".fg(self.theme.muted),
+                "esc".fg(self.theme.accent),
+                " starts over.".fg(self.theme.muted),
+            ]);
         }
         self.signature.focus();
         self.panel.border_color(self.theme.border);
     }
 
     fn copy(&self, app: &App) {
-        let Some(message) = self.request.borrow().as_ref().map(DelegationRequest::message) else { return };
+        let Some(message) = self.request.borrow().as_ref().map(DelegationRequest::message) else {
+            return;
+        };
         let copied = app.copy_to_clipboard(&message);
         self.status.set_text(if copied {
             vec![
                 "✓ ".fg(self.theme.success),
-                "Message copied. Sign it in any EIP-191 wallet (MetaMask, Rabby, Frame, ".fg(self.theme.muted),
+                "Message copied. Sign it in any EIP-191 wallet (MetaMask, Rabby, Frame, "
+                    .fg(self.theme.muted),
                 "cast wallet sign".fg(self.theme.foreground),
                 ") and paste the signature.".fg(self.theme.muted),
             ]
         } else {
-            vec!["Could not reach the clipboard: select the message with the mouse to copy it.".fg(self.theme.warning)]
+            vec![
+                "Could not reach the clipboard: select the message with the mouse to copy it."
+                    .fg(self.theme.warning),
+            ]
         });
     }
 

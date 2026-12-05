@@ -181,8 +181,12 @@ pub fn relay_label(relay: &libp2p::Multiaddr) -> String {
 /// rest of the user's terminal rather than bringing a scheme of its own. Tab
 /// is ours (contacts ↔ composer), not a walk through every widget.
 pub fn app_options() -> AppOptions {
-    AppOptions { tab_focus: false, capture_stderr: true, ..AppOptions::default().with_theme(Theme::terminal()) }
-        .with_title("outis")
+    AppOptions {
+        tab_focus: false,
+        capture_stderr: true,
+        ..AppOptions::default().with_theme(Theme::terminal())
+    }
+    .with_title("outis")
 }
 
 #[cfg(test)]

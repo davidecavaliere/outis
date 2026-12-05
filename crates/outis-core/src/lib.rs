@@ -14,9 +14,9 @@ mod profile;
 mod record;
 mod seal;
 mod signed;
-pub mod wire;
 #[cfg(test)]
 mod testing;
+pub mod wire;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

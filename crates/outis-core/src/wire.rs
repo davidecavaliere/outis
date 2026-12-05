@@ -39,11 +39,17 @@ pub enum ReceiptKind {
 pub enum Body {
     Text(String),
     /// About a letter this device received; `of` is that letter's id.
-    Receipt { of: String, kind: ReceiptKind },
+    Receipt {
+        of: String,
+        kind: ReceiptKind,
+    },
     /// A message this wallet sent from another of its devices, so every
     /// device shows the whole conversation. Only valid between devices of
     /// the same address; carries the original message's id.
-    Copy { to: Address, text: String },
+    Copy {
+        to: Address,
+        text: String,
+    },
 }
 
 /// The plaintext inside an `Envelope`. Signed by the sender's device key and
@@ -99,7 +105,11 @@ impl Letter {
     /// delegation names, and that the delegation is the wallet's. Returns the
     /// sender's address and device.
     pub fn verify_for(&self, me: &PeerId) -> Result<(Address, PeerId)> {
-        ensure!(self.to == me.to_string(), "letter is addressed to {}, not to this device", self.to);
+        ensure!(
+            self.to == me.to_string(),
+            "letter is addressed to {}, not to this device",
+            self.to
+        );
         self.from.verify()?;
         let sender = self.from.peer_id()?;
         signed::verify(
@@ -166,7 +176,6 @@ pub struct Mail {
     pub id: String,
     pub envelope: Envelope,
 }
-
 
 /// Relay ↔ relay: the shared directory. Relays mesh with every relay they
 /// know of and copy inbox records to each other, so a lookup on any relay
@@ -239,7 +248,8 @@ mod tests {
     fn verifies_for_its_recipient() {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let letter = Letter::write(&keypair, from.clone(), to, new_message_id(), text("hi")).unwrap();
+        let letter =
+            Letter::write(&keypair, from.clone(), to, new_message_id(), text("hi")).unwrap();
         let (address, device) = letter.verify_for(&to).unwrap();
         assert_eq!(address, from.address());
         assert_eq!(device, keypair.public().to_peer_id());
@@ -257,7 +267,8 @@ mod tests {
     fn rejects_edited_text() {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let mut letter = Letter::write(&keypair, from, to, new_message_id(), text("pay 1")).unwrap();
+        let mut letter =
+            Letter::write(&keypair, from, to, new_message_id(), text("pay 1")).unwrap();
         letter.body = text("pay 1000");
         assert!(letter.verify_for(&to).is_err());
     }
@@ -267,7 +278,8 @@ mod tests {
         // Someone holding Alice's public delegation but not her device key.
         let (_, alice) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let letter = Letter::write(&peer_keypair(), alice, to, new_message_id(), text("it's me")).unwrap();
+        let letter =
+            Letter::write(&peer_keypair(), alice, to, new_message_id(), text("it's me")).unwrap();
         assert!(letter.verify_for(&to).is_err());
     }
 

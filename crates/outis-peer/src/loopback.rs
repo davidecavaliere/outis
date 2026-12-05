@@ -23,7 +23,11 @@ impl<T: Transport + Unpin> Transport for Loopback<T> {
     type ListenerUpgrade = T::ListenerUpgrade;
     type Dial = T::Dial;
 
-    fn listen_on(&mut self, id: ListenerId, addr: Multiaddr) -> Result<(), TransportError<Self::Error>> {
+    fn listen_on(
+        &mut self,
+        id: ListenerId,
+        addr: Multiaddr,
+    ) -> Result<(), TransportError<Self::Error>> {
         self.0.listen_on(id, addr)
     }
 
@@ -31,7 +35,11 @@ impl<T: Transport + Unpin> Transport for Loopback<T> {
         self.0.remove_listener(id)
     }
 
-    fn dial(&mut self, addr: Multiaddr, opts: DialOpts) -> Result<Self::Dial, TransportError<Self::Error>> {
+    fn dial(
+        &mut self,
+        addr: Multiaddr,
+        opts: DialOpts,
+    ) -> Result<Self::Dial, TransportError<Self::Error>> {
         self.0.dial(rewrite(addr), opts)
     }
 
@@ -80,7 +88,9 @@ mod tests {
 
     #[test]
     fn leaves_everything_else_alone() {
-        for addr in ["/dns4/example.com/tcp/1/ws", "/dns4/notlocalhost/tcp/1", "/ip4/10.0.0.1/tcp/1"] {
+        for addr in
+            ["/dns4/example.com/tcp/1/ws", "/dns4/notlocalhost/tcp/1", "/ip4/10.0.0.1/tcp/1"]
+        {
             assert_eq!(rewritten(addr), addr);
         }
     }

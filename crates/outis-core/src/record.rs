@@ -79,7 +79,11 @@ impl InboxRecord {
             &self.public_key,
             &peer,
             DOMAIN,
-            &Signed { delegation: &self.delegation, relays: &self.relays, issued_at: self.issued_at },
+            &Signed {
+                delegation: &self.delegation,
+                relays: &self.relays,
+                issued_at: self.issued_at,
+            },
             &self.signature,
         )
         .context("inbox record")?;

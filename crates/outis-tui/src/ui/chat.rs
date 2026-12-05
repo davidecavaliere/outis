@@ -93,7 +93,13 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn mount(app: &App, model: Rc<RefCell<Model>>, send: Send, receipt: Receipt, relay: String) -> Rc<Self> {
+    pub fn mount(
+        app: &App,
+        model: Rc<RefCell<Model>>,
+        send: Send,
+        receipt: Receipt,
+        relay: String,
+    ) -> Rc<Self> {
         let theme = app.theme();
         let me = model.borrow().me();
 
@@ -135,9 +141,11 @@ impl Chat {
         let footer = Text::new(app, "").truncate(true).grow(1.0);
         let prompt_label = Text::new(app, "");
         let prompt_input = Input::new(app).grow(1.0);
-        let prompt_row = View::new(app).row().grow(1.0).visible(false).child(&prompt_label).child(&prompt_input);
+        let prompt_row =
+            View::new(app).row().grow(1.0).visible(false).child(&prompt_label).child(&prompt_input);
         let legend = Text::new(app, delivery_legend(&theme));
-        let footer_row = View::new(app).row().height(1).child(&footer).child(&prompt_row).child(&legend);
+        let footer_row =
+            View::new(app).row().height(1).child(&footer).child(&prompt_row).child(&legend);
 
         let help = help_overlay(app, &theme);
 
@@ -191,8 +199,14 @@ impl Chat {
                         self.send_receipts(&address);
                         let (message, last) = {
                             let model = self.model.borrow();
-                            let messages = model.conversation(&address).map(|c| c.messages.as_slice()).unwrap_or_default();
-                            (messages.iter().find(|m| m.id == id).cloned(), messages.last().map(|m| m.id) == Some(id))
+                            let messages = model
+                                .conversation(&address)
+                                .map(|c| c.messages.as_slice())
+                                .unwrap_or_default();
+                            (
+                                messages.iter().find(|m| m.id == id).cloned(),
+                                messages.last().map(|m| m.id) == Some(id),
+                            )
                         };
                         match message {
                             Some(message) if last => self.append(&message),
@@ -204,7 +218,9 @@ impl Chat {
                     }
                     contacts = true;
                 }
-                Change::Delivery { address, id } if active == Some(address) => self.update_delivery(&address, id),
+                Change::Delivery { address, id } if active == Some(address) => {
+                    self.update_delivery(&address, id)
+                }
                 Change::Delivery { .. } => {}
                 Change::Error(error) => self.notice(&error, true),
             }
@@ -313,7 +329,11 @@ impl Chat {
         } else if key.matches("shift+g") || key.matches("end") {
             self.step(isize::MAX);
             true
-        } else if key.matches("enter") || key.matches("return") || key.matches("l") || key.matches("right") {
+        } else if key.matches("enter")
+            || key.matches("return")
+            || key.matches("l")
+            || key.matches("right")
+        {
             self.focus(Zone::Composer);
             true
         } else if key.matches("n") || key.matches("a") {
@@ -360,7 +380,8 @@ impl Chat {
         if let Err(error) = &result {
             self.notice(&format!("sent, but not saved to history: {error:#}"), true);
         }
-        let message = self.model.borrow().conversation(&to).and_then(|c| c.messages.last().cloned());
+        let message =
+            self.model.borrow().conversation(&to).and_then(|c| c.messages.last().cloned());
         if let Some(message) = message {
             self.append(&message);
         }
@@ -407,7 +428,13 @@ impl Chat {
     fn open_prompt(&self, prompt: Prompt) {
         let theme = &self.theme;
         let (label, value) = match prompt {
-            Prompt::New => (vec![" new conversation ".fg(theme.accent).bold(), "address [nickname]: ".fg(theme.muted)], String::new()),
+            Prompt::New => (
+                vec![
+                    " new conversation ".fg(theme.accent).bold(),
+                    "address [nickname]: ".fg(theme.muted),
+                ],
+                String::new(),
+            ),
             Prompt::Rename(address) => {
                 let nickname = self
                     .model
@@ -450,7 +477,8 @@ impl Chat {
                     None => (text, None),
                 };
                 let Ok(address) = address.parse::<Address>() else {
-                    return self.notice_in_prompt("not a wallet address: expected 0x and 40 hex digits");
+                    return self
+                        .notice_in_prompt("not a wallet address: expected 0x and 40 hex digits");
                 };
                 if address == self.model.borrow().me() {
                     return self.notice_in_prompt("that is your own address");
@@ -481,7 +509,8 @@ impl Chat {
     /// The prompt stays open with what was typed; its label becomes the error.
     fn notice_in_prompt(&self, text: &str) {
         let theme = &self.theme;
-        self.prompt_label.set_text(vec![" ✗ ".fg(theme.error), format!("{text}: ").fg(theme.error)]);
+        self.prompt_label
+            .set_text(vec![" ✗ ".fg(theme.error), format!("{text}: ").fg(theme.error)]);
     }
 
     fn toggle_details(&self) {
@@ -586,7 +615,10 @@ impl Chat {
             }
             Conn::Connecting => {
                 self.banner
-                    .set_text(" ◌ connecting to the relay — messages wait here until it answers".fg(theme.muted))
+                    .set_text(
+                        " ◌ connecting to the relay — messages wait here until it answers"
+                            .fg(theme.muted),
+                    )
                     .bg(Color::TRANSPARENT)
                     .visible(true);
             }
@@ -610,13 +642,20 @@ impl Chat {
         self.contacts.clear();
         if model.conversations().is_empty() {
             self.contacts.add(&Text::new(app, " no contacts yet").fg(theme.muted));
-            self.contacts.add(&Text::new(app, vec![" ctrl+n".fg(theme.accent), " to add one".fg(theme.muted)]));
+            self.contacts.add(&Text::new(
+                app,
+                vec![" ctrl+n".fg(theme.accent), " to add one".fg(theme.muted)],
+            ));
             return;
         }
         let width = CONTACTS_WIDTH as usize - 2;
         for conversation in model.conversations() {
             let selected = Some(conversation.contact.address) == active;
-            let unread = if conversation.unread > 0 { conversation.unread.to_string() } else { String::new() };
+            let unread = if conversation.unread > 0 {
+                conversation.unread.to_string()
+            } else {
+                String::new()
+            };
             let marker = if selected { "▌".fg(theme.accent) } else { " ".into() };
             let name_width = width - 1 - unread.chars().count() - 1;
             let name = fit(&conversation.contact.name(), name_width);
@@ -627,7 +666,8 @@ impl Chat {
             } else {
                 name.into()
             };
-            let row = Text::new(app, vec![marker, name, " ".into(), unread.fg(theme.accent).bold()]);
+            let row =
+                Text::new(app, vec![marker, name, " ".into(), unread.fg(theme.accent).bold()]);
             if selected {
                 row.bg(theme.highlight_bg);
             }
@@ -637,7 +677,9 @@ impl Chat {
 
     fn render_title(&self) {
         let active = self.state.borrow().active;
-        let title = match active.and_then(|a| self.model.borrow().conversation(&a).map(|c| c.contact.clone())) {
+        let title = match active
+            .and_then(|a| self.model.borrow().conversation(&a).map(|c| c.contact.clone()))
+        {
             Some(contact) => match &contact.nickname {
                 Some(nickname) => format!(" {nickname} · {} ", contact.address),
                 None => format!(" {} ", contact.address),
@@ -645,10 +687,14 @@ impl Chat {
             None => " Conversation ".to_owned(),
         };
         self.conversation_panel.title(title);
-        self.composer.placeholder(match active.and_then(|a| self.model.borrow().conversation(&a).map(|c| c.contact.name())) {
-            Some(name) => format!("message {name}"),
-            None => "ctrl+n to start a conversation".to_owned(),
-        });
+        self.composer.placeholder(
+            match active
+                .and_then(|a| self.model.borrow().conversation(&a).map(|c| c.contact.name()))
+            {
+                Some(name) => format!("message {name}"),
+                None => "ctrl+n to start a conversation".to_owned(),
+            },
+        );
     }
 
     fn render_conversation(&self) {
@@ -659,7 +705,9 @@ impl Chat {
         let active = self.state.borrow().active;
         // The nick column fits this conversation's two names, "you" and theirs.
         let name_width = active
-            .and_then(|a| self.model.borrow().conversation(&a).map(|c| c.contact.name().chars().count()))
+            .and_then(|a| {
+                self.model.borrow().conversation(&a).map(|c| c.contact.name().chars().count())
+            })
             .unwrap_or(0);
         {
             let mut state = self.state.borrow_mut();
@@ -674,7 +722,10 @@ impl Chat {
             self.messages.add(&Text::new(app, ""));
             self.messages.add(&Text::new(
                 app,
-                vec!["ctrl+n".fg(theme.accent), "  start one with a wallet address".fg(theme.muted)],
+                vec![
+                    "ctrl+n".fg(theme.accent),
+                    "  start one with a wallet address".fg(theme.muted),
+                ],
             ));
             self.messages.add(&Text::new(
                 app,
@@ -686,10 +737,19 @@ impl Chat {
             ));
             return;
         };
-        let messages: Vec<Message> =
-            self.model.borrow().conversation(&active).map(|c| c.messages.clone()).unwrap_or_default();
+        let messages: Vec<Message> = self
+            .model
+            .borrow()
+            .conversation(&active)
+            .map(|c| c.messages.clone())
+            .unwrap_or_default();
         if messages.is_empty() {
-            let name = self.model.borrow().conversation(&active).map(|c| c.contact.name()).unwrap_or_default();
+            let name = self
+                .model
+                .borrow()
+                .conversation(&active)
+                .map(|c| c.contact.name())
+                .unwrap_or_default();
             self.messages.add(&Text::new(app, ""));
             self.messages.add(&Text::new(
                 app,
@@ -731,8 +791,12 @@ impl Chat {
         let nick = match message.dir {
             Dir::Out => "you".fg(theme.muted),
             Dir::In => {
-                let name =
-                    self.model.borrow().conversation(&active).map(|c| c.contact.name()).unwrap_or_default();
+                let name = self
+                    .model
+                    .borrow()
+                    .conversation(&active)
+                    .map(|c| c.contact.name())
+                    .unwrap_or_default();
                 clip(&name, NICK_WIDTH).fg(theme.accent)
             }
         };
@@ -754,8 +818,11 @@ impl Chat {
     }
 
     fn update_delivery(&self, address: &Address, id: u64) {
-        let Some(message) =
-            self.model.borrow().conversation(address).and_then(|c| c.messages.iter().find(|m| m.id == id).cloned())
+        let Some(message) = self
+            .model
+            .borrow()
+            .conversation(address)
+            .and_then(|c| c.messages.iter().find(|m| m.id == id).cloned())
         else {
             return;
         };
@@ -775,7 +842,12 @@ fn render_meta(theme: &Theme, row: &Row, message: &Message, details: bool) {
             row.note.set_text(format!("not delivered: {reason}").fg(theme.error)).visible(true);
         }
         (Dir::Out, Delivery::Unconfirmed) => {
-            row.note.set_text("outis closed before this was confirmed; it may not have gone out".fg(theme.muted)).visible(true);
+            row.note
+                .set_text(
+                    "outis closed before this was confirmed; it may not have gone out"
+                        .fg(theme.muted),
+                )
+                .visible(true);
         }
         _ => {
             row.note.visible(false);
@@ -807,7 +879,10 @@ fn fit(text: &str, width: usize) -> String {
 
 fn help_overlay(app: &App, theme: &Theme) -> View {
     let key = |k: &str, what: &str| -> Text {
-        Text::new(app, vec![format!("  {k:<12}").fg(theme.accent), what.to_owned().fg(theme.foreground)])
+        Text::new(
+            app,
+            vec![format!("  {k:<12}").fg(theme.accent), what.to_owned().fg(theme.foreground)],
+        )
     };
     let section = |title: &str| Text::new(app, format!(" {title}")).fg(theme.muted).bold();
     let panel = View::new(app)
@@ -837,13 +912,53 @@ fn help_overlay(app: &App, theme: &Theme) -> View {
         .child(&key("n r i ? q", "new, rename, details, help, quit"))
         .child(&Text::new(app, ""))
         .child(&section("delivery"))
-        .child(&Text::new(app, vec!["  ○".fg(theme.muted), "  sending — no device has answered yet".fg(theme.foreground)]))
-        .child(&Text::new(app, vec!["  ●".fg(theme.success), "  on their device: delivered directly, or from their mailbox".fg(theme.foreground)]))
-        .child(&Text::new(app, vec!["  ◐".fg(theme.warning), "  in their mailbox on the relay: they were offline".fg(theme.foreground)]))
-        .child(&Text::new(app, vec!["  ◉".fg(theme.success), "  read on one of their devices".fg(theme.foreground)]))
-        .child(&Text::new(app, vec!["  ✗".fg(theme.error), "  undeliverable; the reason is under the message".fg(theme.foreground)]))
-        .child(&Text::new(app, vec!["  ◇".fg(theme.muted), "  copy of one sent from another of your devices; its delivery shows there".fg(theme.foreground)]))
-        .child(&Text::new(app, vec!["  ◐".fg(theme.muted), "  (on a received message) it waited in your mailbox".fg(theme.foreground)]));
+        .child(&Text::new(
+            app,
+            vec![
+                "  ○".fg(theme.muted),
+                "  sending — no device has answered yet".fg(theme.foreground),
+            ],
+        ))
+        .child(&Text::new(
+            app,
+            vec![
+                "  ●".fg(theme.success),
+                "  on their device: delivered directly, or from their mailbox".fg(theme.foreground),
+            ],
+        ))
+        .child(&Text::new(
+            app,
+            vec![
+                "  ◐".fg(theme.warning),
+                "  in their mailbox on the relay: they were offline".fg(theme.foreground),
+            ],
+        ))
+        .child(&Text::new(
+            app,
+            vec!["  ◉".fg(theme.success), "  read on one of their devices".fg(theme.foreground)],
+        ))
+        .child(&Text::new(
+            app,
+            vec![
+                "  ✗".fg(theme.error),
+                "  undeliverable; the reason is under the message".fg(theme.foreground),
+            ],
+        ))
+        .child(&Text::new(
+            app,
+            vec![
+                "  ◇".fg(theme.muted),
+                "  copy of one sent from another of your devices; its delivery shows there"
+                    .fg(theme.foreground),
+            ],
+        ))
+        .child(&Text::new(
+            app,
+            vec![
+                "  ◐".fg(theme.muted),
+                "  (on a received message) it waited in your mailbox".fg(theme.foreground),
+            ],
+        ));
     View::new(app)
         .absolute()
         .position(Edge::All, 0)
