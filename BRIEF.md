@@ -1,7 +1,8 @@
 # Outis — design brief
 
 Οὖτις, "Nobody": the name Odysseus gave the Cyclops so he could not be named or
-traced. A messenger with no user identifiers, recoverable from a seed phrase.
+traced. A peer-to-peer messenger with no accounts. (The seed-phrase idea below
+was superseded by per-device wallet delegation — see the decisions.)
 
 Carried over from a dotfiles session on 2026-12-04. Nothing is built yet; this
 is the argument, not a spec. Decisions from the second session are at the end.

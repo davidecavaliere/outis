@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Dev bot: a peer that signs its own delegation and echoes what it receives"
 
 [dependencies]

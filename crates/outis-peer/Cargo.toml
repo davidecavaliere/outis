@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Outis peer: wallet-delegated device, direct when it can be, mailbox when it cannot"
 
 [dependencies]
