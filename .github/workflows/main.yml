@@ -27,9 +27,14 @@ jobs:
     outputs:
       tag: ${{ steps.next.outputs.tag }}
     steps:
+      # GH_TOKEN, not the workflow token: master's ruleset requires PRs and
+      # passing checks, and on a personal repository only the owner can
+      # bypass it — Actions' own token cannot be made a bypass actor. The
+      # release commit and tag are pushed as the owner.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
