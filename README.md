@@ -30,10 +30,14 @@ them. Lose a device, sign for a new one.
 
 **Messages go device to device.** Peers find each other through a relay
 (libp2p circuit relay v2) and upgrade to a direct connection by hole punching
-(DCUtR) when the network allows. Every message is sealed to the recipient
-device's key (X25519 → HKDF-SHA256 → ChaCha20-Poly1305) and signed by the
-sender's device inside the seal, so a relay cannot read it, forge it, or
-replay it to another device.
+(DCUtR) when the network allows. Each pair of devices talks over a double
+ratchet, the same idea Signal uses: every message gets its own key, and the
+keys move on with every reply. It's [vodozemac](https://github.com/matrix-org/vodozemac),
+Matrix's audited Olm, used as it is. A device's inbox record carries its
+ratchet keys, so you can start a conversation with a device that's offline.
+The ratchet message is then sealed to the device's key (X25519 → HKDF-SHA256
+→ ChaCha20-Poly1305) and signed by the sender's device inside, so a relay
+can't read it, forge it, replay it, or even tell who sent it.
 
 **When the other side is offline, a relay holds it.** Each device publishes a
 signed inbox record naming the relays that keep its mailbox — one or several.
@@ -63,7 +67,7 @@ never touch one.
 Every [release](https://github.com/davidecavaliere/outis/releases) carries
 `outis` (the TUI), `outis-relay` and `outis-peer` for Linux x64, Linux arm64
 and macOS arm64, each a single binary. To build from source you need Rust
-1.88+.
+1.96+.
 
 ```sh
 scripts/fetch-opentui.sh          # the TUI's native renderer (prebuilt, from the OpenTUI release)
@@ -115,34 +119,38 @@ exactly-once delivery, relay restarts, multi-device fan-out, receipts,
 reconnection, and federated relays (lookup across relays, mail left on the
 recipient's relay, failover between a device's relays).
 
-## Security model, honestly
+## Security
 
-What holds today:
+Here's where it stands, the good and the not yet.
 
-- Relays see who deposits for which device and when, and ciphertext sizes —
-  not content, not who the sender is beyond the connection they came from.
-- Every message is authenticated to the sender's device and, through the
-  delegation, to the sender's wallet address.
-- Tampering with a message, its id, a receipt or an inbox record breaks a
-  signature.
+What you can count on today:
 
-What does not, yet:
+- Relays never see what you write. They see that something was left for a
+  device, when, and how big it is. That's it.
+- Every message is signed by the device that sent it, and the device is tied
+  to a wallet. If it says it comes from 0xABC, it comes from 0xABC.
+- Every message has its own key, thrown away once it's read. Copy someone's
+  mail today, steal their device tomorrow, and you still can't open it.
+- If anyone touches a message, a receipt or an inbox record on the way, the
+  signature breaks and it gets dropped. Send the same message twice and it's
+  read once.
+- Your address is just an account in your wallet. Anyone can see it's the
+  same address talking, but only who knows it's yours can put a name on it.
+  Want another identity? Create another account.
 
-- **No forward secrecy.** Each message is sealed to the device's long-term
-  key; a stolen device key opens every past envelope addressed to it. A double
-  ratchet is planned.
-- **Your address is a stable handle.** Contacts who know it can correlate your
-  activity; this is phone-number-level privacy, not anonymity. Stealth
-  addresses (ERC-5564) are on the roadmap.
-- **Relays see the connection graph** of the peers using them, and every
-  relay holds every inbox record: which devices act for an address, and
-  where they receive.
-- **No replay protection on the recipient side** beyond per-device addressing.
-- **Not audited.**
+What's not there yet:
+
+- The first messages to a device, before it answers, ride on its prekey,
+  which changes once a week. Steal the device within that week and you can
+  read them. There are no one-time prekeys yet.
+- Relays know who connects to whom. And since they share the directory, every
+  relay knows which devices belong to an address and where they get their
+  mail.
+- Nobody has audited this. Don't trust it with anything that matters yet.
 
 ## Roadmap
 
-Expiry for inbox records, a double ratchet, groups (MLS), a PWA built from the same core compiled to WebAssembly,
+Expiry for inbox records, groups (MLS), a PWA built from the same core compiled to WebAssembly,
 and paying relay operators per message.
 
 The design argument, decisions and their reasons are in [BRIEF.md](BRIEF.md).

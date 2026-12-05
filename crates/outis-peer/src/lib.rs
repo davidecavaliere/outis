@@ -9,14 +9,15 @@
 //!
 //! 1. look the address up on any of its relays (relays share records) → one
 //!    inbox record per device;
-//! 2. seal a signed letter to each device's encryption key;
+//! 2. encrypt a signed letter on the double-ratchet session with each device
+//!    (starting one from the keys in its record), and seal that to the
+//!    device's encryption key;
 //! 3. send it directly — over an existing connection, or by dialling through
 //!    the device's relay circuit, which DCUtR upgrades to direct;
 //! 4. if the device cannot be reached, deposit the envelope in its mailbox on
 //!    the first relay its record names that takes it. It reads it when it is next online.
 //!
-//! Relays only ever see sealed envelopes. Sealing is per message with no
-//! forward secrecy yet; the double ratchet comes later.
+//! Relays only ever see sealed envelopes, and every message has its own key.
 //!
 //! Frontends (the CLI today, the TUI and PWA later) drive it through
 //! [`Handle`]: commands in, [`Event`]s out.
@@ -24,6 +25,7 @@
 mod loopback;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -43,7 +45,7 @@ use outis_core::wire::{
     Body, DIRECT_PROTOCOL, Direct, DirectAck, Letter, Mail, RELAY_PROTOCOL, RelayRequest,
     RelayResponse,
 };
-use outis_core::{Address, Delegation, Envelope, InboxRecord, StaticSecret};
+use outis_core::{Address, Delegation, Envelope, InboxRecord, Ratchet, StaticSecret};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -58,6 +60,9 @@ pub struct Config {
     pub keypair: Keypair,
     pub secret: StaticSecret,
     pub delegation: Delegation,
+    /// Where the ratchet keeps its sessions. Lost, every conversation starts
+    /// over and mail already on its way cannot be read.
+    pub ratchet: PathBuf,
     /// The relays this device is reachable through and keeps a mailbox on,
     /// in order of preference. One is enough to be online; more keep it
     /// reachable when one goes down.
@@ -92,12 +97,14 @@ impl Config {
         keypair: Keypair,
         secret: StaticSecret,
         delegation: Delegation,
+        ratchet: impl Into<PathBuf>,
         relays: impl IntoIterator<Item = impl Into<RelayConfig>>,
     ) -> Self {
         Self {
             keypair,
             secret,
             delegation,
+            ratchet: ratchet.into(),
             relays: relays.into_iter().map(Into::into).collect(),
             listen: vec![
                 "/ip4/0.0.0.0/udp/0/quic-v1".parse().expect("valid multiaddr"),
@@ -286,6 +293,8 @@ pub fn spawn(config: Config) -> Result<Handle> {
         "delegation names another encryption key: delegate this device again"
     );
     ensure!(!config.relays.is_empty(), "no relay configured");
+    let ratchet = Ratchet::load(&config.ratchet, &config.secret)
+        .with_context(|| format!("ratchet state at {}", config.ratchet.display()))?;
 
     let mut swarm = build_swarm(config.keypair.clone())?;
     for addr in &config.listen {
@@ -299,6 +308,7 @@ pub fn spawn(config: Config) -> Result<Handle> {
         swarm,
         keypair: config.keypair,
         secret: config.secret,
+        ratchet,
         delegation: config.delegation,
         me,
         links: config.relays.into_iter().map(Link::new).collect(),
@@ -439,6 +449,7 @@ struct Peer {
     swarm: Swarm<Behaviour>,
     keypair: Keypair,
     secret: StaticSecret,
+    ratchet: Ratchet,
     delegation: Delegation,
     me: PeerId,
     links: Vec<Link>,
@@ -583,6 +594,7 @@ impl Peer {
             &self.keypair,
             self.delegation.clone(),
             &relays,
+            self.ratchet.keys(),
             self.last_issued,
         ) {
             Ok(record) => record,
@@ -654,7 +666,7 @@ impl Peer {
     }
 
     fn seal_for(
-        &self,
+        &mut self,
         record: &InboxRecord,
         device: PeerId,
         out: &Outbound,
@@ -665,8 +677,15 @@ impl Peer {
             device,
             out.id.0.clone(),
             out.body.clone(),
+            self.ratchet.keys().identity,
         )?;
-        let envelope = outis_core::seal(&record.delegation.encryption_key()?, &letter.to_bytes()?)?;
+        let envelope = self.ratchet.seal(
+            self.me,
+            device,
+            &record.delegation.encryption_key()?,
+            &record.ratchet,
+            &letter.to_bytes()?,
+        )?;
         Ok((envelope, record.relays()?))
     }
 
@@ -751,10 +770,8 @@ impl Peer {
     }
 
     /// Opens and authenticates a sealed letter addressed to this device.
-    fn read(&self, envelope: &Envelope) -> Result<(Address, PeerId, Letter)> {
-        let letter = Letter::from_bytes(&outis_core::open(&self.secret, envelope)?)?;
-        let (address, device) = letter.verify_for(&self.me)?;
-        Ok((address, device, letter))
+    fn read(&mut self, envelope: &Envelope) -> Result<(Address, PeerId, Letter)> {
+        Letter::open(&mut self.ratchet, &self.secret, &self.me, envelope)
     }
 
     fn on_event(&mut self, event: SwarmEvent<BehaviourEvent>) {

@@ -98,7 +98,13 @@ async fn main() -> Result<()> {
             let delegation = profile.delegation()?.with_context(|| {
                 format!("profile {:?} has no delegation: run `delegate` first", cli.profile)
             })?;
-            let mut peer = outis_peer::spawn(Config::new(keypair, secret, delegation, relay))?;
+            let mut peer = outis_peer::spawn(Config::new(
+                keypair,
+                secret,
+                delegation,
+                profile.ratchet_path(),
+                relay,
+            ))?;
             for (to, text) in send {
                 peer.send(to, text);
             }

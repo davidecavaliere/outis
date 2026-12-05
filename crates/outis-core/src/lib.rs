@@ -11,6 +11,7 @@
 
 mod delegation;
 mod profile;
+mod ratchet;
 mod record;
 mod seal;
 mod signed;
@@ -23,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use alloy_primitives::{Address, Bytes};
 pub use delegation::{Delegation, DelegationRequest};
 pub use profile::{Profile, load_or_create_keypair};
+pub use ratchet::{Opened, Ratchet, RatchetKeys};
 pub use record::{InboxRecord, now_millis};
 pub use seal::{Envelope, open, seal};
 pub use x25519_dalek::StaticSecret;

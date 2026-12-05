@@ -128,8 +128,10 @@ on microgamma's existing transport.
   state. Every frontend is a thin shell over it (matrix-rust-sdk shape).
 - **Chain tooling: alloy** (`alloy-rs`, the viem equivalent; ethers-rs is
   deprecated). `alloy-signer-local` with `mnemonic` for BIP-39/BIP-32, `k256`
-  for raw secp256k1/ECDH. ERC-5564 has no mature Rust crate — hand-roll on
-  `k256` if stealth addresses survive.
+  for raw secp256k1/ECDH. Stealth addresses (ERC-5564) are dropped
+  (2026-12-05): a stable address is accepted, like any wallet account. Only
+  someone who knows who owns it can link it to a person, and a new identity
+  is just a new account.
 - **Frontends: TUI + PWA only.** No native iOS/Android planned; the web app is
   the long-term client, as microgamma is.
   - PWA: core compiled to wasm (wasm-bindgen; rust-libp2p runs in-browser over
@@ -232,7 +234,7 @@ on microgamma's existing transport.
 
 ### Federated relays
 
-- `/outis/federation/0.2.0`: on connect a relay reconciles with the other by
+- `/outis/federation/0.3.0`: on connect a relay reconciles with the other by
   negentropy (crate `negentropy`, MIT; NIP-77's protocol) over
   (issued_at, SHA-256 of record JSON); it pushes what only it has and `Get`s
   what only the other has. `Records` are pushed as they change. Relay
@@ -247,6 +249,27 @@ on microgamma's existing transport.
   that accepts.
 - Local stack runs `relay2` federated with `relay`; verified: a peer only on
   relay2 reaches Bob on relay, and his echo comes back.
+
+### Double ratchet
+
+- vodozemac 0.12 (Matrix's Olm, Apache-2.0, audited by Least Authority), used
+  as it is, `SessionConfig::version_1`. Each device keeps an Olm account in
+  `ratchet.json` next to its keys, pickles encrypted with a key derived from
+  the device's X25519 secret, written aside and renamed after every change.
+- The inbox record (`outis/inbox-record/v1`) carries the Olm identity key and
+  a prekey (Olm's fallback key, rotated weekly; the previous one keeps
+  working one more week). No one-time keys: nothing hands them out uniquely.
+- The Olm message goes inside the existing anonymous seal with the sending
+  PeerId, because Olm's prekey framing names the sender's identity key in
+  the clear. The signed letter (`outis/letter/v1`) names the sender's ratchet
+  key; a session is kept only after the letter checks out, so a forged
+  message cannot plant or replace sessions.
+- Up to 4 sessions per remote device (both sides writing first), the one
+  that last worked first. A record with a new identity key drops sessions
+  with the old one. Prekey messages whose session is gone are refused by
+  session id: replays are read once.
+- Protocols bumped: direct 0.2.0, relay 0.2.0, federation 0.3.0. Relays skip
+  old-format records on load.
 
 ### Local network (stack-up: Docker + Traefik)
 
@@ -271,8 +294,9 @@ on microgamma's existing transport.
 - Relay transport puts DNS-over-TCP before WebSocket, so a relay cannot dial
   another by a `/dns4/…/ws` address (the peer has this fixed); relays reach
   each other over TCP/QUIC addresses.
-- No forward secrecy (sealed per message); double ratchet.
-- Replay: a recipient does not dedupe letters it has already seen.
+- One-time prekeys: the first messages before a reply rely on the weekly
+  prekey.
+- A device that loses `ratchet.json` cannot read mail already on its way.
 - Payment-channel mechanism and which chain.
 - OpenTUI Rust crates vs Bun/TS for the TUI — check the Rust crates' maturity.
 - Curve split: settled in practice — secp256k1 only where the wallet signs;

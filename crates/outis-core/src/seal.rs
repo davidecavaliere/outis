@@ -5,8 +5,8 @@
 //! only an ephemeral public key and ciphertext. Who sent it is proven inside,
 //! by the signed `Letter`, never on the outside.
 //!
-//! No forward secrecy: a stolen device key opens every envelope ever sealed
-//! to it. The double ratchet replaces this for established conversations.
+//! What it seals is a double-ratchet message (see `ratchet`), so a stolen
+//! device key opens this layer only.
 
 use alloy_primitives::Bytes;
 use anyhow::{Result, anyhow, ensure};

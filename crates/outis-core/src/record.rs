@@ -12,9 +12,9 @@ use libp2p::identity::Keypair;
 use libp2p::{Multiaddr, PeerId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Delegation, signed};
+use crate::{Delegation, RatchetKeys, signed};
 
-const DOMAIN: &str = "outis/inbox-record/v0";
+const DOMAIN: &str = "outis/inbox-record/v1";
 
 pub fn now_millis() -> u64 {
     std::time::SystemTime::now()
@@ -27,6 +27,8 @@ pub fn now_millis() -> u64 {
 pub struct InboxRecord {
     pub delegation: Delegation,
     pub relays: Vec<String>,
+    /// What a sender needs to start a ratchet session with the device.
+    pub ratchet: RatchetKeys,
     /// Unix milliseconds. Relays keep the newest record per device, and a
     /// device that restarts must be able to replace the record it published
     /// a moment ago.
@@ -39,12 +41,18 @@ pub struct InboxRecord {
 struct Signed<'a> {
     delegation: &'a Delegation,
     relays: &'a [String],
+    ratchet: &'a RatchetKeys,
     issued_at: u64,
 }
 
 impl InboxRecord {
-    pub fn new(keypair: &Keypair, delegation: Delegation, relays: &[Multiaddr]) -> Result<Self> {
-        Self::issued_at(keypair, delegation, relays, now_millis())
+    pub fn new(
+        keypair: &Keypair,
+        delegation: Delegation,
+        relays: &[Multiaddr],
+        ratchet: RatchetKeys,
+    ) -> Result<Self> {
+        Self::issued_at(keypair, delegation, relays, ratchet, now_millis())
     }
 
     /// `new` with an explicit timestamp — relays keep the newest record per
@@ -53,17 +61,19 @@ impl InboxRecord {
         keypair: &Keypair,
         delegation: Delegation,
         relays: &[Multiaddr],
+        ratchet: RatchetKeys,
         issued_at: u64,
     ) -> Result<Self> {
         let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
         let signature = signed::sign(
             keypair,
             DOMAIN,
-            &Signed { delegation: &delegation, relays: &relays, issued_at },
+            &Signed { delegation: &delegation, relays: &relays, ratchet: &ratchet, issued_at },
         )?;
         Ok(Self {
             delegation,
             relays,
+            ratchet,
             issued_at,
             public_key: Bytes::from(keypair.public().encode_protobuf()),
             signature,
@@ -82,6 +92,7 @@ impl InboxRecord {
             &Signed {
                 delegation: &self.delegation,
                 relays: &self.relays,
+                ratchet: &self.ratchet,
                 issued_at: self.issued_at,
             },
             &self.signature,
@@ -121,7 +132,7 @@ impl InboxRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{delegated, peer_keypair};
+    use crate::testing::{delegated, keys, peer_keypair};
 
     fn relay() -> Multiaddr {
         "/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWCa4Xz2rcWVjiZiwLbiX4RMtMHg2ci7GfSTUSbWqTbYVg"
@@ -132,7 +143,7 @@ mod tests {
     #[test]
     fn verifies_and_names_the_device() {
         let (keypair, delegation) = delegated();
-        let record = InboxRecord::new(&keypair, delegation, &[relay()]).unwrap();
+        let record = InboxRecord::new(&keypair, delegation, &[relay()], keys()).unwrap();
         assert_eq!(record.verify().unwrap(), keypair.public().to_peer_id());
         assert_eq!(record.relays().unwrap(), vec![relay()]);
     }
@@ -140,8 +151,17 @@ mod tests {
     #[test]
     fn rejects_a_swapped_relay_list() {
         let (keypair, delegation) = delegated();
-        let mut record = InboxRecord::new(&keypair, delegation, &[relay()]).unwrap();
+        let mut record = InboxRecord::new(&keypair, delegation, &[relay()], keys()).unwrap();
         record.relays = vec!["/ip4/6.6.6.6/tcp/4001".into()];
+        assert!(record.verify().is_err());
+    }
+
+    #[test]
+    fn rejects_a_swapped_prekey() {
+        // A relay handing out its own prekey to read the first message.
+        let (keypair, delegation) = delegated();
+        let mut record = InboxRecord::new(&keypair, delegation, &[relay()], keys()).unwrap();
+        record.ratchet.prekey = Bytes::from([6u8; 32]);
         assert!(record.verify().is_err());
     }
 
@@ -149,14 +169,14 @@ mod tests {
     fn rejects_a_record_signed_by_another_device() {
         // A relay re-signing someone's delegation with its own key.
         let (_, delegation) = delegated();
-        let record = InboxRecord::new(&peer_keypair(), delegation, &[relay()]).unwrap();
+        let record = InboxRecord::new(&peer_keypair(), delegation, &[relay()], keys()).unwrap();
         assert!(record.verify().is_err());
     }
 
     #[test]
     fn names_only_the_relays_it_lists() {
         let (keypair, delegation) = delegated();
-        let record = InboxRecord::new(&keypair, delegation, &[relay()]).unwrap();
+        let record = InboxRecord::new(&keypair, delegation, &[relay()], keys()).unwrap();
         let listed = "12D3KooWCa4Xz2rcWVjiZiwLbiX4RMtMHg2ci7GfSTUSbWqTbYVg".parse().unwrap();
         assert!(record.names_relay(&listed));
         assert!(!record.names_relay(&peer_keypair().public().to_peer_id()));
@@ -165,18 +185,20 @@ mod tests {
     #[test]
     fn same_second_records_have_one_winner() {
         let (keypair, delegation) = delegated();
-        let a = InboxRecord::issued_at(&keypair, delegation.clone(), &[relay()], 10).unwrap();
-        let b = InboxRecord::issued_at(&keypair, delegation.clone(), &[], 10).unwrap();
+        let a =
+            InboxRecord::issued_at(&keypair, delegation.clone(), &[relay()], keys(), 10).unwrap();
+        let b = InboxRecord::issued_at(&keypair, delegation.clone(), &[], keys(), 10).unwrap();
         assert_ne!(a.supersedes(&b), b.supersedes(&a));
         assert!(!a.supersedes(&a));
-        let newer = InboxRecord::issued_at(&keypair, delegation, &[], 11).unwrap();
+        let newer = InboxRecord::issued_at(&keypair, delegation, &[], keys(), 11).unwrap();
         assert!(newer.supersedes(&a) && newer.supersedes(&b));
     }
 
     #[test]
     fn rejects_a_bumped_timestamp() {
         let (keypair, delegation) = delegated();
-        let mut record = InboxRecord::issued_at(&keypair, delegation, &[relay()], 10).unwrap();
+        let mut record =
+            InboxRecord::issued_at(&keypair, delegation, &[relay()], keys(), 10).unwrap();
         record.issued_at = 11;
         assert!(record.verify().is_err());
     }

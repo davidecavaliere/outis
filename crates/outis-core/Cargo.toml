@@ -16,8 +16,10 @@ libp2p.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+vodozemac.workspace = true
 x25519-dalek.workspace = true
 
 [dev-dependencies]
 alloy-signer.workspace = true
 alloy-signer-local.workspace = true
+tempfile.workspace = true
