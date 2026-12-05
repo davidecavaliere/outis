@@ -1,0 +1,64 @@
+# git-cliff: the next version and the changelog, from conventional commits.
+# The release workflow (.github/workflows/main.yml) runs it on every merge to
+# master; locally, `git cliff --bumped-version` previews the next version and
+# `git cliff --unreleased` the notes it would carry.
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to this project are documented here, generated from
+[Conventional Commits](https://conventionalcommits.org) by git-cliff.\n
+"""
+body = """
+{%- set repo = "https://github.com/davidecavaliere/outis" -%}
+{% if version -%}
+    ## [{{ version | trim_start_matches(pat="v") }}]\
+    {%- if previous.version %}({{ repo }}/compare/{{ previous.version }}...{{ version }})\
+    {%- else %}({{ repo }}/releases/tag/{{ version }}){% endif %} \
+    ({{ timestamp | date(format="%Y-%m-%d") }})
+{% else -%}
+    ## Unreleased
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+  {{ commit.message | upper_first }} \
+  ([{{ commit.id | truncate(length=7, end="") }}]({{ repo }}/commit/{{ commit.id }}))\
+  {%- if commit.breaking %}
+
+  **BREAKING:** {{ commit.breaking_description }}{% endif %}
+{%- endfor %}
+{% endfor %}\n
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+split_commits = false
+# Release commits and tags are the workflow's own bookkeeping.
+commit_parsers = [
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^feat", group = "<!-- 0 -->🚀 Features" },
+  { message = "^fix", group = "<!-- 1 -->🐛 Fixes" },
+  { message = "^perf", group = "<!-- 2 -->⚡ Performance" },
+  { message = "^refactor", group = "<!-- 3 -->♻️ Refactoring" },
+  { message = "^docs", group = "<!-- 4 -->📝 Documentation" },
+  { message = "^test", group = "<!-- 5 -->✅ Tests" },
+  { message = "^build", group = "<!-- 6 -->🏗️ Build System" },
+  { message = "^ci", group = "<!-- 7 -->🤖 CI/CD" },
+  { message = "^style", skip = true },
+  { message = "^chore", skip = true },
+]
+tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+"
+sort_commits = "oldest"
+
+[bump]
+# Pre-1.0, as lerna does it: a feature is a minor bump, a breaking change is
+# a minor bump too (not 1.0), and anything else releasable is a patch.
+features_always_bump_minor = true
+breaking_always_bump_major = false
+# The first release, before any tag exists.
+initial_tag = "v0.1.0"
