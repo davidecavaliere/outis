@@ -3,6 +3,27 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.4.0](https://github.com/davidecavaliere/outis/compare/v0.3.0...v0.4.0) (2026-12-06)
+
+### 🚀 Features
+
+- **contracts:** Relay registry and sender credit on Sonic ([fee40cd](https://github.com/davidecavaliere/outis/commit/fee40cdc13ec7d98f53db5e265d4413aadc10f19))
+- **chain:** Outis-chain, the contract over RPC ([706fc2a](https://github.com/davidecavaliere/outis/commit/706fc2ad76319892c9f3807e0708101c7ea8aab6))
+- **relay:** Paid mailboxes, checked and charged on Sonic ([a349360](https://github.com/davidecavaliere/outis/commit/a349360131cc3fb37184f968869d301e58c951da))
+- **tui:** Find relays in the on-chain registry ([42a6196](https://github.com/davidecavaliere/outis/commit/42a6196c4bcd00887887e3e1d5d5e16e9924068a))
+- **stack:** A local chain with the contract, and paid relays ([c45b48e](https://github.com/davidecavaliere/outis/commit/c45b48e22997ed2ac0af534ace20e77daddbba22))
+- **relay:** OUTIS_PRICE and OUTIS_CHARGE_EVERY ([a90ae93](https://github.com/davidecavaliere/outis/commit/a90ae9330003fbb68c4d62ea6fb9eaee92f7c4f5))
+- **tui:** Read relays from the Sonic testnet deployment by default ([a1b9696](https://github.com/davidecavaliere/outis/commit/a1b969626c6cca70d9e32beb88dd126db108ba5c))
+
+### 📝 Documentation
+
+- Paid mailboxes, the local chain, the new crates ([2e818f4](https://github.com/davidecavaliere/outis/commit/2e818f466c1391485d1736b35bd06efb18834bf4))
+
+### 🤖 CI/CD
+
+- Check the contracts with forge fmt and forge test ([170c839](https://github.com/davidecavaliere/outis/commit/170c83974d88152c8b2ca21ae9f06a82d19c8558))
+- Anvil for the chain tests, and a stale-ABI check ([4cf6d69](https://github.com/davidecavaliere/outis/commit/4cf6d69b3dc11d3ffea0fe03ddb95f8efbbe9a82))
+
 ## [0.3.0](https://github.com/davidecavaliere/outis/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 ### 🚀 Features
