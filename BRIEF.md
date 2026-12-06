@@ -321,6 +321,8 @@ on microgamma's existing transport.
 
 ### Still open
 
+- **Next after the first public relay: the Sonic contract** (relay registry and
+  credit).
 - Optional Tor transport (`--tor`) in `outis-peer` and `outis-relay`, with
   relays reachable as `.onion`. To analyse: arti's libp2p transport is
   experimental, and over Tor there is no QUIC and no hole punching, so it is
