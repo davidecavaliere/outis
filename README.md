@@ -78,6 +78,8 @@ cargo run -p outis-relay          # a relay on :4001 (TCP), :4001 (QUIC), :4002 
 cargo run -p outis-tui -- --relay /ip4/127.0.0.1/tcp/4002/ws
 ```
 
+Without `--relay` the TUI connects to the public relay.
+
 The TUI walks you through linking the device to your wallet: it shows the
 message to sign, you sign it with any EIP-191 wallet (MetaMask, a hardware
 wallet, `cast wallet sign`), and paste the signature back. Start a second
@@ -92,8 +94,10 @@ For contributors using stack-up and Docker, `/up` starts a relay behind
 Traefik at
 `relay.<worktree>.outis.localhost:8104`, a second relay federated with it at
 `relay2.<worktree>.outis.localhost:8104`, and **Bob**, an echo bot at
-`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. The TUI's default relay is the first;
-`--relay` (repeatable) picks others.
+`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. Point the TUI at it with
+`--relay /dns4/relay.<worktree>.outis.localhost/tcp/8104/ws` (repeatable), or
+`OUTIS_RELAY` with a comma-separated list. Without either it uses the public
+relay.
 
 ## Releases
 
