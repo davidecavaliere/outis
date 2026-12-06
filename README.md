@@ -39,10 +39,13 @@ The ratchet message is then sealed to the device's key (X25519 → HKDF-SHA256
 → ChaCha20-Poly1305) and signed by the sender's device inside, so a relay
 can't read it, forge it, replay it, or even tell who sent it.
 
-**When the other side is offline, a relay holds it.** Each device publishes a
-signed inbox record naming the relays that keep its mailbox — one or several.
-If a direct send fails, the sender leaves the sealed envelope on the first of
-them that takes it; the recipient drains every one when it comes back.
+**When the other side is offline, your relay holds it.** If a direct send
+fails, the sealed envelope stays on your own relay. Each device publishes a
+signed inbox record naming the relays it's on, every time it comes online.
+When the recipient's fresh record reaches your relay, your relay dials the
+device through the relay it's on and hands the mail over, then deletes it.
+So you only need your own relay up to send, and mail never moves between
+relays.
 
 **Relays share the directory, not the mail.** Relays mesh with each other from
 a bootstrap list and copy inbox records around, so you can be found from any
@@ -75,6 +78,8 @@ cargo run -p outis-relay          # a relay on :4001 (TCP), :4001 (QUIC), :4002 
 cargo run -p outis-tui -- --relay /ip4/127.0.0.1/tcp/4002/ws
 ```
 
+Without `--relay` the TUI connects to the public relay.
+
 The TUI walks you through linking the device to your wallet: it shows the
 message to sign, you sign it with any EIP-191 wallet (MetaMask, a hardware
 wallet, `cast wallet sign`), and paste the signature back. Start a second
@@ -89,8 +94,10 @@ For contributors using stack-up and Docker, `/up` starts a relay behind
 Traefik at
 `relay.<worktree>.outis.localhost:8104`, a second relay federated with it at
 `relay2.<worktree>.outis.localhost:8104`, and **Bob**, an echo bot at
-`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. The TUI's default relay is the first;
-`--relay` (repeatable) picks others.
+`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. Point the TUI at it with
+`--relay /dns4/relay.<worktree>.outis.localhost/tcp/8104/ws` (repeatable), or
+`OUTIS_RELAY` with a comma-separated list. Without either it uses the public
+relay.
 
 ## Releases
 
@@ -116,8 +123,9 @@ not release. `scripts/next-version.sh` shows what the next release would be.
 `cargo test --workspace` runs unit tests and in-process end-to-end tests: real
 relays and peers over loopback, covering direct delivery, offline → mailbox →
 exactly-once delivery, relay restarts, multi-device fan-out, receipts,
-reconnection, and federated relays (lookup across relays, mail left on the
-recipient's relay, failover between a device's relays).
+reconnection, and federated relays (lookup across relays, mail kept on the
+sender's relay and pushed to the recipient on another, failover between a
+device's relays).
 
 ## Security
 

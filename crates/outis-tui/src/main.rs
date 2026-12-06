@@ -26,7 +26,9 @@ use crate::store::Store;
 use crate::ui::chat::Chat;
 use crate::ui::onboarding::{self, Device};
 
-const DEFAULT_RELAY: &str = "/dns4/relay.outis.outis.localhost/tcp/8104/ws";
+/// The first public relay.
+const DEFAULT_RELAY: &str =
+    "/ip4/51.170.244.223/tcp/4001/p2p/12D3KooWJ6jdqVzEaWMxYH9uxyvPw5z54SNHi2skVYTK898KmWxJ";
 
 #[derive(Parser)]
 #[command(name = "outis", about = "Outis: a messenger addressed by wallet, delivered peer to peer")]
@@ -37,8 +39,9 @@ struct Cli {
     profile: String,
 
     /// A relay: reachable through it, mailbox on it. `/p2p/<id>` optional.
-    /// Repeat for several; the first is preferred.
-    #[arg(long, default_value = DEFAULT_RELAY)]
+    /// Repeat for several; the first is preferred. OUTIS_RELAY takes a
+    /// comma-separated list.
+    #[arg(long, env = "OUTIS_RELAY", value_delimiter = ',', default_value = DEFAULT_RELAY)]
     relay: Vec<Multiaddr>,
 }
 

@@ -611,7 +611,7 @@ async fn finds_a_device_registered_on_another_relay() {
 }
 
 #[tokio::test]
-async fn mail_waits_on_the_recipients_relay_not_the_senders() {
+async fn mail_waits_on_the_senders_relay_and_is_pushed_when_the_recipient_is_back() {
     let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let relay_a = relay(dir_a.path(), Keypair::generate_ed25519()).await;
     let relay_b = federated(dir_b.path(), &[&relay_a]).await;
@@ -620,17 +620,27 @@ async fn mail_waits_on_the_recipients_relay_not_the_senders() {
     bob_device.online(&relay_b).await.shutdown();
 
     let mut alice = Device::of(&alice_wallet).online(&relay_a).await;
-    let sent = send_once_known(&mut alice, address(&bob_wallet), "left on your relay").await;
+    let sent = send_once_known(&mut alice, address(&bob_wallet), "kept on my relay").await;
     assert!(matches!(sent, Event::Sent { via: Via::Mailbox, .. }), "{sent:?}");
+    assert_eq!(held(dir_a.path(), &bob_device), 1, "not waiting on the sender's relay");
+    assert_eq!(held(dir_b.path(), &bob_device), 0, "mail travelled between relays");
 
-    // Bob only ever asks relay B.
+    // Bob only ever connects to relay B; A pushes it to him there.
     let mut bob = bob_device.online(&relay_b).await;
     let events = drain(&mut bob, Duration::from_secs(2)).await;
     let mail = received(&events);
     assert_eq!(mail.len(), 1, "expected exactly one delivery, got {events:?}");
     assert!(
-        matches!(mail[0], Event::Received { text, via: Via::Mailbox, .. } if text == "left on your relay")
+        matches!(mail[0], Event::Received { text, via: Via::Mailbox, .. } if text == "kept on my relay")
     );
+    assert_eq!(held(dir_a.path(), &bob_device), 0, "pushed mail not deleted");
+}
+
+/// Envelopes a relay holds for `device`.
+fn held(relay_dir: &Path, device: &Device) -> usize {
+    std::fs::read_dir(relay_dir.join("mailbox").join(device.peer_id().to_string()))
+        .map(|d| d.count())
+        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -659,16 +669,18 @@ async fn deposits_on_the_next_relay_when_the_first_is_down() {
     let relay_b = federated(dir_b.path(), &[&relay_a]).await;
     let (alice_wallet, bob_wallet) = (PrivateKeySigner::random(), PrivateKeySigner::random());
     let bob_device = Device::of(&bob_wallet);
-    let bob_addrs = vec![relay_a.addrs()[0].clone(), relay_b.addrs()[0].clone()];
-    bob_device.online_on(bob_addrs.clone()).await.shutdown();
+    bob_device.online(&relay_b).await.shutdown();
 
-    // Bob's record names A first; A is gone.
+    // Alice sends through A first; A goes down while she is online.
+    let alice_addrs = vec![relay_a.addrs()[0].clone(), relay_b.addrs()[0].clone()];
+    let mut alice = Device::of(&alice_wallet).online_on(alice_addrs).await;
     relay_a.shutdown();
-    let mut alice = Device::of(&alice_wallet).online(&relay_b).await;
+    // Once she has noticed: a lookup already on its way to A is lost.
+    drain(&mut alice, Duration::from_millis(500)).await;
     let sent = send_once_known(&mut alice, address(&bob_wallet), "A was down").await;
     assert!(matches!(sent, Event::Sent { via: Via::Mailbox, .. }), "{sent:?}");
 
-    let mut bob = bob_device.online_on(bob_addrs).await;
+    let mut bob = bob_device.online(&relay_b).await;
     let events = drain(&mut bob, Duration::from_secs(2)).await;
     let mail = received(&events);
     assert_eq!(mail.len(), 1, "expected exactly one delivery, got {events:?}");

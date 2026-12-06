@@ -1,0 +1,38 @@
+#!/bin/sh
+# Installs an Outis release on a relay host. It is the forced command of the CI
+# deploy key, so the key can do nothing else: the tag comes in as
+# SSH_ORIGINAL_COMMAND and the binary from the release itself, checked against
+# its published sha256. A leaked key can at worst reinstall an official release.
+set -eu
+
+tag=${SSH_ORIGINAL_COMMAND:-${1:-}}
+case "$tag" in
+  v[0-9]*.[0-9]*.[0-9]*) ;;
+  *) echo "usage: outis-deploy vX.Y.Z" >&2; exit 2 ;;
+esac
+case "$(uname -m)" in
+  x86_64) platform=linux-x64 ;;
+  aarch64) platform=linux-arm64 ;;
+  *) echo "unsupported architecture $(uname -m)" >&2; exit 2 ;;
+esac
+
+name="outis-$tag-$platform"
+url="https://github.com/davidecavaliere/outis/releases/download/$tag/$name.tar.gz"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+curl -fsSLO "$url"
+curl -fsSLO "$url.sha256"
+sha256sum -c "$name.tar.gz.sha256"
+tar xzf "$name.tar.gz"
+"$name/outis-relay" --help >/dev/null
+
+sudo install -m 755 "$name/outis-relay" /usr/local/bin/outis-relay
+sudo systemctl restart outis-relay
+sleep 3
+systemctl is-active --quiet outis-relay || {
+  sudo journalctl -u outis-relay -n 30 --no-pager >&2
+  exit 1
+}
+echo "outis-relay $tag running on $(hostname)"
