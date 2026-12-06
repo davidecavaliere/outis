@@ -367,7 +367,8 @@ mod behaviour {
     #[derive(NetworkBehaviour)]
     pub(super) struct Behaviour {
         pub(super) relay_client: relay::client::Behaviour,
-        pub(super) dcutr: dcutr::Behaviour,
+        /// Off in browsers: a page cannot listen, so it cannot punch a hole.
+        pub(super) dcutr: libp2p::swarm::behaviour::toggle::Toggle<dcutr::Behaviour>,
         pub(super) identify: identify::Behaviour,
         pub(super) ping: ping::Behaviour,
         pub(super) direct: request_response::json::Behaviour<Direct, DirectAck>,
@@ -1063,7 +1064,9 @@ fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
 fn behaviour(keypair: &Keypair, relay_client: relay::client::Behaviour) -> Behaviour {
     Behaviour {
         relay_client,
-        dcutr: dcutr::Behaviour::new(keypair.public().to_peer_id()),
+        dcutr: (!cfg!(target_arch = "wasm32"))
+            .then(|| dcutr::Behaviour::new(keypair.public().to_peer_id()))
+            .into(),
         identify: identify::Behaviour::new(identify::Config::new(
             "/outis/0.1.0".into(),
             keypair.public(),
