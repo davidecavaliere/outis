@@ -11,7 +11,10 @@ use crate::{Delegation, Envelope, InboxRecord, Ratchet, StaticSecret, now, signe
 /// Peer ↔ peer: one sealed letter per request.
 pub const DIRECT_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/direct/0.2.0");
 /// Peer → relay: directory and mailbox.
-pub const RELAY_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/relay/0.2.0");
+pub const RELAY_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/relay/0.3.0");
+/// Relay → peer: mail a relay held for a device, pushed when the device
+/// comes online somewhere.
+pub const PUSH_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/push/0.1.0");
 
 const LETTER_DOMAIN: &str = "outis/letter/v1";
 
@@ -190,7 +193,9 @@ pub enum RelayRequest {
     Publish(InboxRecord),
     /// Every known device record for a wallet address.
     Lookup(Address),
-    /// Leave an envelope in a device's mailbox.
+    /// Leave an envelope for a device. Taken only from a sender whose own
+    /// record names this relay: mail waits on the sender's relay, which
+    /// pushes it to the device when it comes online.
     Deposit { to: String, envelope: Envelope },
     /// Drain the requester's own mailbox — the relay answers for the
     /// Noise-authenticated PeerId only, so nobody can read another's.
@@ -213,9 +218,23 @@ pub struct Mail {
     pub envelope: Envelope,
 }
 
+/// Held mail, pushed by the relay that kept it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Push {
+    pub mail: Vec<Mail>,
+}
+
+/// The ids the device took; the relay deletes them.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PushAck {
+    pub ids: Vec<String>,
+}
+
 /// Relay ↔ relay: the shared directory. Relays mesh with every relay they
 /// know of and copy inbox records to each other, so a lookup on any relay
-/// finds a device registered on another. Messages never travel this way.
+/// finds a device registered on another. Mail never travels between relays:
+/// a relay holding mail sees the recipient's fresh record and pushes the
+/// mail to the device itself.
 ///
 /// Catching up uses negentropy range-based set reconciliation: the two relays
 /// compare fingerprints of ranges of their records and narrow down to the

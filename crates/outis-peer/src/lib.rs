@@ -14,8 +14,9 @@
 //!    device's encryption key;
 //! 3. send it directly — over an existing connection, or by dialling through
 //!    the device's relay circuit, which DCUtR upgrades to direct;
-//! 4. if the device cannot be reached, deposit the envelope in its mailbox on
-//!    the first relay its record names that takes it. It reads it when it is next online.
+//! 4. if the device cannot be reached, leave the envelope on this device's own
+//!    relay (the first that takes it). That relay keeps it and pushes it to
+//!    the device when the device next comes online, wherever it connects.
 //!
 //! Relays only ever see sealed envelopes, and every message has its own key.
 //!
@@ -42,8 +43,8 @@ use libp2p::{
     tcp, websocket, yamux,
 };
 use outis_core::wire::{
-    Body, DIRECT_PROTOCOL, Direct, DirectAck, Letter, Mail, RELAY_PROTOCOL, RelayRequest,
-    RelayResponse,
+    Body, DIRECT_PROTOCOL, Direct, DirectAck, Letter, Mail, PUSH_PROTOCOL, Push, PushAck,
+    RELAY_PROTOCOL, RelayRequest, RelayResponse,
 };
 use outis_core::{Address, Delegation, Envelope, InboxRecord, Ratchet, StaticSecret};
 use tokio::sync::mpsc;
@@ -370,6 +371,7 @@ mod behaviour {
         pub(super) ping: ping::Behaviour,
         pub(super) direct: request_response::json::Behaviour<Direct, DirectAck>,
         pub(super) rpc: request_response::json::Behaviour<RelayRequest, RelayResponse>,
+        pub(super) push: request_response::json::Behaviour<Push, PushAck>,
     }
 }
 
@@ -389,8 +391,9 @@ struct Outgoing {
     address: Address,
     device: PeerId,
     envelope: Envelope,
-    /// The relays the device's record names, in its order of preference.
-    mailboxes: Vec<Multiaddr>,
+    /// This device's own relays still to try, once a direct send failed:
+    /// mail waits on the sender's relay.
+    mailboxes: Vec<PeerId>,
     /// Receipts and copies report no outcome of their own: nobody is waiting
     /// on them.
     silent: bool,
@@ -647,7 +650,7 @@ impl Peer {
                             address,
                             device,
                             envelope,
-                            mailboxes: relays,
+                            mailboxes: Vec::new(),
                             silent,
                         },
                     );
@@ -689,26 +692,18 @@ impl Peer {
         Ok((envelope, record.relays()?))
     }
 
-    /// Leaves the envelope on the device's first mailbox relay still to
-    /// try. Each refusal or failure moves on to the next; the last one's
-    /// reason is what the sender is told.
+    /// Leaves the envelope on the first of this device's relays still to
+    /// try; that relay pushes it to the device when it comes online. Each
+    /// refusal or failure moves on to the next; the last one's reason is
+    /// what the sender is told.
     fn deposit(&mut self, mut outgoing: Outgoing, last_error: Option<String>) {
-        let next = loop {
-            if outgoing.mailboxes.is_empty() {
-                break None;
-            }
-            let addr = outgoing.mailboxes.remove(0);
-            if let Some(relay) = relay_peer(&addr) {
-                break Some((relay, addr));
-            }
-        };
-        let Some((relay, addr)) = next else {
+        if outgoing.mailboxes.is_empty() {
             let reason = last_error
-                .unwrap_or_else(|| "unreachable and its record names no mailbox relay".to_owned());
+                .unwrap_or_else(|| "unreachable, and none of our relays is up".to_owned());
             let Outgoing { id, address, device, silent, .. } = outgoing;
             return self.undeliverable(id, address, device, reason, silent);
-        };
-        self.swarm.add_peer_address(relay, addr);
+        }
+        let relay = outgoing.mailboxes.remove(0);
         let request = RelayRequest::Deposit {
             to: outgoing.device.to_string(),
             envelope: outgoing.envelope.clone(),
@@ -847,6 +842,7 @@ impl Peer {
 
             SwarmEvent::Behaviour(BehaviourEvent::Direct(event)) => self.on_direct(event),
             SwarmEvent::Behaviour(BehaviourEvent::Rpc(event)) => self.on_rpc(event),
+            SwarmEvent::Behaviour(BehaviourEvent::Push(event)) => self.on_push(event),
             _ => {}
         }
     }
@@ -900,8 +896,10 @@ impl Peer {
                 }
             }
             Rr::OutboundFailure { peer, request_id, error, .. } => {
-                if let Some(outgoing) = self.outgoing.remove(&request_id) {
-                    info!(device = %peer, %error, "not reachable directly: using its mailbox");
+                if let Some(mut outgoing) = self.outgoing.remove(&request_id) {
+                    info!(device = %peer, %error, "not reachable directly: leaving it on our relay");
+                    outgoing.mailboxes =
+                        self.links.iter().filter(|l| l.reserved).filter_map(|l| l.id).collect();
                     self.deposit(outgoing, None);
                 }
             }
@@ -970,10 +968,19 @@ impl Peer {
         }
     }
 
-    fn on_mail(&mut self, relay: PeerId, mail: Vec<Mail>) {
-        if mail.is_empty() {
-            return;
+    /// Mail a relay held for us, pushed when we came online. Anyone may
+    /// push: every letter is sealed, signed and ratcheted, so a forged or
+    /// replayed one is dropped like any other.
+    fn on_push(&mut self, event: request_response::Event<Push, PushAck>) {
+        use request_response::{Event as Rr, Message};
+        if let Rr::Message { message: Message::Request { request, channel, .. }, .. } = event {
+            let ids = self.read_mail(request.mail);
+            let _ = self.swarm.behaviour_mut().push.send_response(channel, PushAck { ids });
         }
+    }
+
+    /// Reads held mail; returns the ids to ack.
+    fn read_mail(&mut self, mail: Vec<Mail>) -> Vec<String> {
         let mut done = Vec::with_capacity(mail.len());
         for Mail { id, envelope } in mail {
             match self.read(&envelope) {
@@ -983,6 +990,14 @@ impl Peer {
             }
             done.push(id);
         }
+        done
+    }
+
+    fn on_mail(&mut self, relay: PeerId, mail: Vec<Mail>) {
+        if mail.is_empty() {
+            return;
+        }
+        let done = self.read_mail(mail);
         // Still "fetching" until the ack lands, so the next poll cannot
         // return this batch again.
         if let Some(index) = self.link_of(relay) {
@@ -1037,6 +1052,10 @@ fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
             ),
             rpc: request_response::json::Behaviour::new(
                 [(RELAY_PROTOCOL, ProtocolSupport::Outbound)],
+                request_response::Config::default(),
+            ),
+            push: request_response::json::Behaviour::new(
+                [(PUSH_PROTOCOL, ProtocolSupport::Inbound)],
                 request_response::Config::default(),
             ),
         })?

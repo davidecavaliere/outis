@@ -63,7 +63,7 @@ struct Index {
 
 pub struct Store {
     dir: PathBuf,
-    /// This relay: deposits are taken only for devices whose record names it.
+    /// This relay: deposits are taken only from devices whose record names it.
     me: PeerId,
     records: HashMap<PeerId, InboxRecord>,
     counter: AtomicU64,
@@ -168,12 +168,21 @@ impl Store {
         Ok(self.index.as_ref().expect("just built"))
     }
 
-    /// Only devices whose record names this relay get a mailbox here:
-    /// anything else would let a sender fill the disk under made-up PeerIds,
-    /// or strand mail on a relay its device never asks.
-    pub fn deposit(&self, to: &PeerId, envelope: &Envelope) -> Result<String> {
-        if !self.records.get(to).is_some_and(|r| r.names_relay(&self.me)) {
-            bail!("no inbox for {to} on this relay");
+    /// The newest record held for a device.
+    pub fn record(&self, peer: &PeerId) -> Option<&InboxRecord> {
+        self.records.get(peer)
+    }
+
+    /// Mail waits on the sender's relay, so a deposit is taken only from a
+    /// device whose record names this relay, for a device the directory
+    /// knows: anything else would let anyone fill the disk under made-up
+    /// PeerIds.
+    pub fn deposit(&self, from: &PeerId, to: &PeerId, envelope: &Envelope) -> Result<String> {
+        if !self.records.get(from).is_some_and(|r| r.names_relay(&self.me)) {
+            bail!("{from} does not send through this relay");
+        }
+        if !self.records.contains_key(to) {
+            bail!("no inbox record for {to}");
         }
         let dir = self.mailbox(to);
         fs::create_dir_all(&dir)?;
@@ -220,6 +229,24 @@ impl Store {
             }
         }
         Ok(removed)
+    }
+
+    /// Devices with mail waiting here.
+    pub fn pending(&self) -> Result<Vec<PeerId>> {
+        let mut devices = Vec::new();
+        for entry in fs::read_dir(self.dir.join("mailbox"))? {
+            let entry = entry?;
+            if fs::read_dir(entry.path())?.next().is_some()
+                && let Some(peer) = entry.file_name().to_str().and_then(|n| n.parse().ok())
+            {
+                devices.push(peer);
+            }
+        }
+        Ok(devices)
+    }
+
+    pub fn has_mail(&self, peer: &PeerId) -> bool {
+        fs::read_dir(self.mailbox(peer)).is_ok_and(|mut d| d.next().is_some())
     }
 
     fn mailbox(&self, peer: &PeerId) -> PathBuf {
@@ -315,25 +342,59 @@ mod tests {
         assert!(store.lookup(PrivateKeySigner::random().address()).is_empty());
     }
 
-    #[test]
-    fn refuses_mail_for_a_device_without_a_record_here() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path(), here()).unwrap();
-        let stranger = Keypair::generate_ed25519();
-        assert!(store.deposit(&peer(&stranger), &envelope(1)).is_err());
+    /// A device sending through this relay: its record names it.
+    fn sender(store: &mut Store) -> PeerId {
+        let (keypair, record) = device(&PrivateKeySigner::random(), 1);
+        store.publish(record).unwrap();
+        peer(&keypair)
     }
 
     #[test]
-    fn refuses_mail_for_a_device_that_receives_elsewhere() {
-        // Its record came here by gossip; its mailbox is on another relay.
+    fn refuses_mail_for_an_unknown_device() {
         let dir = tempfile::tempdir().unwrap();
-        let elsewhere = peer(&Keypair::generate_ed25519());
-        let mut store = Store::open(dir.path(), elsewhere).unwrap();
-        let wallet = PrivateKeySigner::random();
-        let (bob, record) = device(&wallet, 1);
+        let mut store = Store::open(dir.path(), here()).unwrap();
+        let alice = sender(&mut store);
+        let stranger = Keypair::generate_ed25519();
+        assert!(store.deposit(&alice, &peer(&stranger), &envelope(1)).is_err());
+    }
+
+    #[test]
+    fn refuses_mail_from_a_sender_of_another_relay() {
+        // Its record came by gossip; its mail waits on its own relay.
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), here()).unwrap();
+        let (bob, record) = device(&PrivateKeySigner::random(), 1);
         store.publish(record).unwrap();
-        assert_eq!(store.lookup(wallet.address()).len(), 1, "still found by lookup");
-        assert!(store.deposit(&peer(&bob), &envelope(1)).is_err());
+        let carol = Keypair::generate_ed25519();
+        store.publish(elsewhere(&carol)).unwrap();
+        assert!(store.deposit(&peer(&carol), &peer(&bob), &envelope(1)).is_err());
+        let stranger = Keypair::generate_ed25519();
+        assert!(store.deposit(&peer(&stranger), &peer(&bob), &envelope(1)).is_err());
+    }
+
+    #[test]
+    fn holds_mail_for_a_device_that_receives_elsewhere() {
+        // The recipient's record came by gossip and names another relay.
+        // This relay keeps the mail and pushes it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), here()).unwrap();
+        let alice = sender(&mut store);
+        let bob = Keypair::generate_ed25519();
+        store.publish(elsewhere(&bob)).unwrap();
+        assert!(!store.has_mail(&peer(&bob)));
+        store.deposit(&alice, &peer(&bob), &envelope(1)).unwrap();
+        assert!(store.has_mail(&peer(&bob)));
+        assert_eq!(store.pending().unwrap(), vec![peer(&bob)]);
+    }
+
+    /// A record for `keypair` naming a relay other than this store's.
+    fn elsewhere(keypair: &Keypair) -> InboxRecord {
+        let other: Multiaddr =
+            "/ip4/127.0.0.1/tcp/4009/p2p/12D3KooWRBy97UB99e3J6hiPesre1MZeuNQvfan4gBziswrRJsNK"
+                .parse()
+                .unwrap();
+        let delegation = record(&PrivateKeySigner::random(), keypair, 1).delegation;
+        InboxRecord::issued_at(keypair, delegation, &[other], keys(), 1).unwrap()
     }
 
     #[test]
@@ -342,8 +403,9 @@ mod tests {
         let mut store = Store::open(dir.path(), here()).unwrap();
         let (bob, record) = device(&PrivateKeySigner::random(), 1);
         store.publish(record).unwrap();
+        let alice = sender(&mut store);
         for n in 1..=3 {
-            store.deposit(&peer(&bob), &envelope(n)).unwrap();
+            store.deposit(&alice, &peer(&bob), &envelope(n)).unwrap();
         }
 
         let other = Keypair::generate_ed25519();
@@ -376,10 +438,11 @@ mod tests {
         let mut store = Store::open(dir.path(), here()).unwrap();
         let (bob, record) = device(&PrivateKeySigner::random(), 1);
         store.publish(record).unwrap();
+        let alice = sender(&mut store);
         for _ in 0..MAX_MAIL_PER_DEVICE {
-            store.deposit(&peer(&bob), &envelope(0)).unwrap();
+            store.deposit(&alice, &peer(&bob), &envelope(0)).unwrap();
         }
-        assert!(store.deposit(&peer(&bob), &envelope(0)).is_err());
+        assert!(store.deposit(&alice, &peer(&bob), &envelope(0)).is_err());
         assert_eq!(store.fetch(&peer(&bob)).unwrap().len(), FETCH_BATCH);
     }
 
@@ -391,7 +454,8 @@ mod tests {
         {
             let mut store = Store::open(dir.path(), here()).unwrap();
             store.publish(record).unwrap();
-            store.deposit(&peer(&bob), &envelope(7)).unwrap();
+            let alice = sender(&mut store);
+            store.deposit(&alice, &peer(&bob), &envelope(7)).unwrap();
         }
         let store = Store::open(dir.path(), here()).unwrap();
         assert_eq!(store.lookup(wallet.address()).len(), 1);

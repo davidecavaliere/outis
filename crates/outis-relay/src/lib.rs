@@ -9,9 +9,13 @@
 //! Relays form a network for the directory only: each meshes with every relay
 //! it knows of (starting from `Config::peers`), catches up with them by
 //! negentropy set reconciliation and pushes inbox records as they change, so
-//! a lookup on any relay finds a device registered on another. Mail is not
-//! routed between relays; a sender deposits on a relay the
-//! recipient's record names.
+//! a lookup on any relay finds a device registered on another.
+//!
+//! Mail is not routed between relays. A sender leaves mail on its own relay,
+//! which keeps it until the recipient's device comes online somewhere: the
+//! device publishes a fresh inbox record, the record reaches this relay by
+//! gossip, and the relay dials the device through the circuit of the relay
+//! it is on and pushes the mail, deleting it once the device acks.
 
 mod store;
 
@@ -23,7 +27,7 @@ use anyhow::{Result, bail};
 use futures::StreamExt;
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
-use libp2p::request_response::{self, ProtocolSupport};
+use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
 use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{ConnectionId, NetworkBehaviour, SwarmEvent};
 use libp2p::{
@@ -31,8 +35,8 @@ use libp2p::{
 };
 use negentropy::Id;
 use outis_core::wire::{
-    FEDERATION_PROTOCOL, FederationRequest, FederationResponse, RELAY_PROTOCOL, RelayRequest,
-    RelayResponse,
+    FEDERATION_PROTOCOL, FederationRequest, FederationResponse, PUSH_PROTOCOL, Push, PushAck,
+    RELAY_PROTOCOL, RelayRequest, RelayResponse,
 };
 use outis_core::{Bytes, InboxRecord};
 use tokio::task::JoinHandle;
@@ -48,6 +52,10 @@ const MAX_RELAYS: usize = 256;
 const MAX_ADDRS_PER_RELAY: usize = 8;
 /// Most records asked for in one `Get`.
 const GET_BATCH: usize = 500;
+/// How often a relay retries pushing held mail to devices that were not
+/// reachable. A device coming online triggers a push at once; this only
+/// catches a push that failed.
+const RETRY_HELD_EVERY: Duration = Duration::from_secs(60);
 
 pub struct Config {
     pub keypair: Keypair,
@@ -111,6 +119,7 @@ pub async fn spawn(config: Config) -> Result<Relay> {
         synced: HashSet::new(),
         bootstrap: config.peers,
         bootstrap_dials: HashMap::new(),
+        pushing: HashMap::new(),
     };
     let mut addrs = Vec::new();
     while addrs.len() < config.listen.len() {
@@ -127,10 +136,12 @@ pub async fn spawn(config: Config) -> Result<Relay> {
 
     let task = tokio::spawn(async move {
         let mut resync = tokio::time::interval(RESYNC_EVERY);
+        let mut retry = tokio::time::interval(RETRY_HELD_EVERY);
         loop {
             tokio::select! {
                 event = node.swarm.select_next_some() => node.on_event(event),
                 _ = resync.tick() => node.resync(),
+                _ = retry.tick() => node.deliver_all_held(),
             }
         }
     });
@@ -153,9 +164,11 @@ mod behaviour {
         pub(super) identify: identify::Behaviour,
         pub(super) autonat: autonat::v2::server::Behaviour,
         pub(super) relay: relay::Behaviour,
+        pub(super) relay_client: relay::client::Behaviour,
         pub(super) rpc: request_response::json::Behaviour<RelayRequest, RelayResponse>,
         pub(super) federation:
             request_response::json::Behaviour<FederationRequest, FederationResponse>,
+        pub(super) push: request_response::json::Behaviour<Push, PushAck>,
     }
 }
 
@@ -175,6 +188,8 @@ struct Node {
     /// Configured relays whose id is not known yet.
     bootstrap: Vec<Multiaddr>,
     bootstrap_dials: HashMap<ConnectionId, Multiaddr>,
+    /// Held mail on its way to a device, by request.
+    pushing: HashMap<OutboundRequestId, PeerId>,
 }
 
 impl Node {
@@ -218,6 +233,7 @@ impl Node {
                 request_response::Event::InboundFailure { error, .. },
             )) => warn!(%error, "rpc failed"),
             SwarmEvent::Behaviour(BehaviourEvent::Federation(event)) => self.on_federation(event),
+            SwarmEvent::Behaviour(BehaviourEvent::Push(event)) => self.on_push(event),
             SwarmEvent::IncomingConnectionError { error, .. } => {
                 debug!(%error, "incoming connection failed");
             }
@@ -230,7 +246,11 @@ impl Node {
             RelayRequest::Publish(record) => self.store.publish(record.clone()).map(|published| {
                 info!(?published, "inbox record published");
                 if published != Published::Unchanged {
+                    let device = record.delegation.peer_id().ok();
                     self.push(vec![record], None);
+                    if let Some(device) = device {
+                        self.deliver_held(device);
+                    }
                 }
                 RelayResponse::Ok
             }),
@@ -241,7 +261,7 @@ impl Node {
             }
             RelayRequest::Deposit { to, envelope } => {
                 to.parse::<PeerId>().map_err(anyhow::Error::from).and_then(|to| {
-                    let id = self.store.deposit(&to, &envelope)?;
+                    let id = self.store.deposit(&peer, &to, &envelope)?;
                     info!(%id, bytes = envelope.ciphertext.len(), "deposited");
                     Ok(RelayResponse::Ok)
                 })
@@ -419,7 +439,12 @@ impl Node {
             .collect();
         if !fresh.is_empty() {
             info!(count = fresh.len(), "records learned from another relay");
+            let devices: Vec<PeerId> =
+                fresh.iter().filter_map(|r| r.delegation.peer_id().ok()).collect();
             self.push(fresh, Some(from));
+            for device in devices {
+                self.deliver_held(device);
+            }
         }
     }
 
@@ -478,6 +503,64 @@ impl Node {
             }
         }
     }
+    /// Pushes mail held here to `device` if it is reachable now: through the
+    /// circuit of each relay its record names. A device that keeps a mailbox
+    /// on this relay fetches it itself.
+    fn deliver_held(&mut self, device: PeerId) {
+        if self.pushing.values().any(|d| *d == device) || !self.store.has_mail(&device) {
+            return;
+        }
+        let Some(record) = self.store.record(&device) else { return };
+        if record.names_relay(&self.me) {
+            return;
+        }
+        for relay in record.relays().unwrap_or_default() {
+            let Some(Protocol::P2p(id)) = relay.iter().last() else { continue };
+            // The relay's addresses as relays know them first: the one in the
+            // record may only work from outside, a proxy's public name.
+            let known = self.relays.get(&id).cloned().unwrap_or_default();
+            for addr in known.into_iter().chain([relay]) {
+                let circuit = addr.with(Protocol::P2pCircuit).with(Protocol::P2p(device));
+                self.swarm.add_peer_address(device, circuit);
+            }
+        }
+        match self.store.fetch(&device) {
+            Ok(mail) if !mail.is_empty() => {
+                let request = self.swarm.behaviour_mut().push.send_request(&device, Push { mail });
+                self.pushing.insert(request, device);
+            }
+            Ok(_) => {}
+            Err(error) => warn!(%error, "cannot read held mail"),
+        }
+    }
+
+    fn deliver_all_held(&mut self) {
+        match self.store.pending() {
+            Ok(devices) => devices.into_iter().for_each(|device| self.deliver_held(device)),
+            Err(error) => warn!(%error, "cannot list held mail"),
+        }
+    }
+
+    fn on_push(&mut self, event: request_response::Event<Push, PushAck>) {
+        use request_response::{Event as Rr, Message};
+        match event {
+            Rr::Message { message: Message::Response { request_id, response }, .. } => {
+                let Some(device) = self.pushing.remove(&request_id) else { return };
+                match self.store.ack(&device, &response.ids) {
+                    Ok(removed) => info!(removed, "held mail pushed"),
+                    Err(error) => warn!(%error, "bad push ack"),
+                }
+                // The next batch, if any.
+                self.deliver_held(device);
+            }
+            // Not reachable yet; its next record, or the retry, tries again.
+            Rr::OutboundFailure { request_id, error, .. } => {
+                self.pushing.remove(&request_id);
+                debug!(%error, "push failed");
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `addr` with `/p2p/<peer>` appended unless it already ends in one.
@@ -510,7 +593,10 @@ async fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
         .with_dns()?
         .with_websocket(noise::Config::new, yamux::Config::default)
         .await?
-        .with_behaviour(|keypair| Behaviour {
+        // To push held mail to a device through the relay it is on.
+        .with_relay_client(noise::Config::new, yamux::Config::default)?
+        .with_behaviour(|keypair, relay_client| Behaviour {
+            relay_client,
             ping: ping::Behaviour::default(),
             identify: identify::Behaviour::new(
                 identify::Config::new("/outis/0.1.0".into(), keypair.public())
@@ -536,6 +622,10 @@ async fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
             ),
             federation: request_response::json::Behaviour::new(
                 [(FEDERATION_PROTOCOL, ProtocolSupport::Full)],
+                request_response::Config::default(),
+            ),
+            push: request_response::json::Behaviour::new(
+                [(PUSH_PROTOCOL, ProtocolSupport::Outbound)],
                 request_response::Config::default(),
             ),
         })?

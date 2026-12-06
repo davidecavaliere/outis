@@ -39,10 +39,13 @@ The ratchet message is then sealed to the device's key (X25519 → HKDF-SHA256
 → ChaCha20-Poly1305) and signed by the sender's device inside, so a relay
 can't read it, forge it, replay it, or even tell who sent it.
 
-**When the other side is offline, a relay holds it.** Each device publishes a
-signed inbox record naming the relays that keep its mailbox — one or several.
-If a direct send fails, the sender leaves the sealed envelope on the first of
-them that takes it; the recipient drains every one when it comes back.
+**When the other side is offline, your relay holds it.** If a direct send
+fails, the sealed envelope stays on your own relay. Each device publishes a
+signed inbox record naming the relays it's on, every time it comes online.
+When the recipient's fresh record reaches your relay, your relay dials the
+device through the relay it's on and hands the mail over, then deletes it.
+So you only need your own relay up to send, and mail never moves between
+relays.
 
 **Relays share the directory, not the mail.** Relays mesh with each other from
 a bootstrap list and copy inbox records around, so you can be found from any
@@ -116,8 +119,9 @@ not release. `scripts/next-version.sh` shows what the next release would be.
 `cargo test --workspace` runs unit tests and in-process end-to-end tests: real
 relays and peers over loopback, covering direct delivery, offline → mailbox →
 exactly-once delivery, relay restarts, multi-device fan-out, receipts,
-reconnection, and federated relays (lookup across relays, mail left on the
-recipient's relay, failover between a device's relays).
+reconnection, and federated relays (lookup across relays, mail kept on the
+sender's relay and pushed to the recipient on another, failover between a
+device's relays).
 
 ## Security
 
