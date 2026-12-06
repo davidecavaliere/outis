@@ -1,5 +1,5 @@
 {
-  "name": "outis",
+  "name": "outis · nobody",
   "short_name": "outis",
   "display": "standalone",
   "scope": "./",
@@ -52,6 +52,15 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable any"
+    },
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
-  ]
+  ],
+  "description": "A messenger addressed by wallet, delivered peer to peer.",
+  "theme_color": "#030806",
+  "background_color": "#030806"
 }

@@ -42,3 +42,9 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Built by scripts/build-wasm.sh
+/src/wasm
+# Playwright
+/test-results
+/playwright-report

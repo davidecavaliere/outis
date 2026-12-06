@@ -39,10 +39,16 @@ You are an expert in TypeScript, Angular, and scalable web application developme
 
 ## State Management
 
-- Use signals for local component state
-- Use `computed()` for derived state
-- Keep state transformations pure and predictable
-- Do NOT use `mutate` on signals, use `update` or `set` instead
+This project overrides the generic advice above: state lives in `AppStore`
+(`@microphi/store`), as in the-table.
+
+- `AppStore` is the single source of truth. Side effects (engine, wallet,
+  registry, clipboard) are `@Effect`s; every state change is a pure `@Reduce`.
+- Components read with `store.select(...)` as `readonly x$` and render with the
+  `async` pipe; they act with `store.dispatch(...)`. No Subjects in components.
+- Signals only for purely local UI state (a text field's draft).
+- The engine is `Engine` (Rust compiled to WebAssembly, `src/wasm`, built by
+  `scripts/build-wasm.sh`); tests provide a fake.
 
 ## Templates
 
