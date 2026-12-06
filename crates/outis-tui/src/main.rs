@@ -40,9 +40,51 @@ struct Cli {
 
     /// A relay: reachable through it, mailbox on it. `/p2p/<id>` optional.
     /// Repeat for several; the first is preferred. OUTIS_RELAY takes a
-    /// comma-separated list.
-    #[arg(long, env = "OUTIS_RELAY", value_delimiter = ',', default_value = DEFAULT_RELAY)]
+    /// comma-separated list. Without any, relays come from the registry, and
+    /// the public relay when the registry has none.
+    #[arg(long, env = "OUTIS_RELAY", value_delimiter = ',')]
     relay: Vec<Multiaddr>,
+
+    /// Sonic JSON-RPC endpoint for the relay registry. Testnet for now.
+    #[arg(long, env = "OUTIS_CHAIN_RPC", default_value = outis_chain::SONIC_TESTNET_RPC)]
+    chain_rpc: String,
+
+    /// The Outis contract: relays are read from its registry. The testnet
+    /// deployment by default.
+    #[arg(long, env = "OUTIS_CONTRACT", default_value = outis_chain::TESTNET_CONTRACT)]
+    contract: Option<outis_chain::Address>,
+}
+
+/// Most relays taken from the registry.
+const REGISTRY_RELAYS: usize = 3;
+
+/// The relays to use: given ones, else the registry's, else the public relay.
+fn relays(cli: &Cli, runtime: &tokio::runtime::Runtime) -> Vec<Multiaddr> {
+    if !cli.relay.is_empty() {
+        return cli.relay.clone();
+    }
+    if let Some(contract) = cli.contract {
+        let listed = outis_chain::Chain::read(&cli.chain_rpc, contract).map(|chain| {
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), chain.relays()).await
+            })
+        });
+        match listed {
+            Ok(Ok(Ok(listings))) if !listings.is_empty() => {
+                return listings
+                    .iter()
+                    .take(REGISTRY_RELAYS)
+                    .flat_map(|l| l.dial_addrs())
+                    .collect();
+            }
+            Ok(Ok(Ok(_))) => tracing::warn!("registry lists no relay; using the public one"),
+            Ok(Ok(Err(error))) | Err(error) => {
+                tracing::warn!(%error, "registry unreadable; using the public relay")
+            }
+            Ok(Err(_)) => tracing::warn!("registry timed out; using the public relay"),
+        }
+    }
+    vec![DEFAULT_RELAY.parse().expect("valid default relay")]
 }
 
 /// An engine event on its way to the UI thread.
@@ -66,7 +108,7 @@ fn main() -> Result<()> {
 
     let start = {
         let profile = profile.clone();
-        let relay = cli.relay.clone();
+        let relay = relays(&cli, &runtime);
         let runtime = runtime.handle().clone();
         let keypair = keypair.clone();
         let secret = secret.clone();

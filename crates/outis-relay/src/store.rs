@@ -177,13 +177,20 @@ impl Store {
     /// device whose record names this relay, for a device the directory
     /// knows: anything else would let anyone fill the disk under made-up
     /// PeerIds.
-    pub fn deposit(&self, from: &PeerId, to: &PeerId, envelope: &Envelope) -> Result<String> {
-        if !self.records.get(from).is_some_and(|r| r.names_relay(&self.me)) {
+    /// Whether `from` may leave mail for `to` here; if so, the wallet that
+    /// pays for it.
+    pub fn can_deposit(&self, from: &PeerId, to: &PeerId) -> Result<Address> {
+        let Some(sender) = self.records.get(from).filter(|r| r.names_relay(&self.me)) else {
             bail!("{from} does not send through this relay");
-        }
+        };
         if !self.records.contains_key(to) {
             bail!("no inbox record for {to}");
         }
+        Ok(sender.address())
+    }
+
+    pub fn deposit(&self, from: &PeerId, to: &PeerId, envelope: &Envelope) -> Result<String> {
+        self.can_deposit(from, to)?;
         let dir = self.mailbox(to);
         fs::create_dir_all(&dir)?;
         ensure!(fs::read_dir(&dir)?.count() < MAX_MAIL_PER_DEVICE, "mailbox for {to} is full");

@@ -17,6 +17,7 @@
 //! gossip, and the relay dials the device through the circuit of the relay
 //! it is on and pushes the mail, deleting it once the device acks.
 
+mod billing;
 mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -27,7 +28,7 @@ use anyhow::{Result, bail};
 use futures::StreamExt;
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
-use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
+use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
 use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{ConnectionId, NetworkBehaviour, SwarmEvent};
 use libp2p::{
@@ -38,10 +39,14 @@ use outis_core::wire::{
     FEDERATION_PROTOCOL, FederationRequest, FederationResponse, PUSH_PROTOCOL, Push, PushAck,
     RELAY_PROTOCOL, RelayRequest, RelayResponse,
 };
-use outis_core::{Bytes, InboxRecord};
+use outis_core::{Address, Bytes, Envelope, InboxRecord};
+use tokio::sync::mpsc;
+
+use billing::{Billing, Decision};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+pub use billing::ChainConfig;
 pub use store::{Published, Store};
 
 /// How often a relay retries the relays it is not in sync with.
@@ -67,6 +72,8 @@ pub struct Config {
     /// Relays to join the directory network through. `/p2p/<relay>` is
     /// optional; the rest of the network is learned from them.
     pub peers: Vec<Multiaddr>,
+    /// Paid mailboxes. Without it, storing mail is free.
+    pub chain: Option<ChainConfig>,
 }
 
 /// A running relay. Dropping it does not stop it; call `shutdown`.
@@ -102,6 +109,12 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     let store = Store::open(&config.data_dir, peer_id)?;
     info!(records = store.record_count(), data = %config.data_dir.display(), "store open");
 
+    let (billing_tx, mut billing_rx) = mpsc::unbounded_channel();
+    let billing = config
+        .chain
+        .map(|chain| Billing::open(chain, &config.data_dir, billing_tx.clone()))
+        .transpose()?;
+
     let mut swarm = build_swarm(config.keypair).await?;
     for addr in &config.listen {
         swarm.listen_on(addr.clone())?;
@@ -120,6 +133,9 @@ pub async fn spawn(config: Config) -> Result<Relay> {
         bootstrap: config.peers,
         bootstrap_dials: HashMap::new(),
         pushing: HashMap::new(),
+        billing,
+        waiting: HashMap::new(),
+        _billing_tx: billing_tx,
     };
     let mut addrs = Vec::new();
     while addrs.len() < config.listen.len() {
@@ -134,14 +150,33 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     }
     info!(%peer_id, ?addrs, "relay up");
 
+    if let Some(billing) = &node.billing {
+        // The registry lists where clients dial, without the id: the listing
+        // carries it apart.
+        let listed = if config.external.is_empty() {
+            addrs.iter().map(|a| without_p2p(a.clone())).collect()
+        } else {
+            config.external.clone()
+        };
+        billing.announce(peer_id, listed);
+    }
+
+    let charge_every = node.billing.as_ref().map(|b| b.charge_every);
     let task = tokio::spawn(async move {
         let mut resync = tokio::time::interval(RESYNC_EVERY);
         let mut retry = tokio::time::interval(RETRY_HELD_EVERY);
+        let mut charge = charge_every.map(tokio::time::interval);
         loop {
             tokio::select! {
                 event = node.swarm.select_next_some() => node.on_event(event),
                 _ = resync.tick() => node.resync(),
                 _ = retry.tick() => node.deliver_all_held(),
+                Some(event) = billing_rx.recv() => node.on_billing(event),
+                _ = async { charge.as_mut().expect("guarded").tick().await }, if charge.is_some() => {
+                    if let Some(billing) = node.billing.as_mut() {
+                        billing.charge();
+                    }
+                }
             }
         }
     });
@@ -190,6 +225,19 @@ struct Node {
     bootstrap_dials: HashMap<ConnectionId, Multiaddr>,
     /// Held mail on its way to a device, by request.
     pushing: HashMap<OutboundRequestId, PeerId>,
+    /// Paid mailboxes, when the relay runs with a chain.
+    billing: Option<Billing>,
+    /// Deposits waiting for their sender's quota to come back from chain.
+    waiting: HashMap<Address, Vec<Waiting>>,
+    /// Keeps the billing channel open when there is no billing.
+    _billing_tx: mpsc::UnboundedSender<billing::Event>,
+}
+
+struct Waiting {
+    from: PeerId,
+    to: PeerId,
+    envelope: Envelope,
+    channel: ResponseChannel<RelayResponse>,
 }
 
 impl Node {
@@ -225,10 +273,15 @@ impl Node {
                 peer,
                 message: request_response::Message::Request { request, channel, .. },
                 ..
-            })) => {
-                let response = self.on_rpc(peer, request);
-                let _ = self.swarm.behaviour_mut().rpc.send_response(channel, response);
-            }
+            })) => match request {
+                RelayRequest::Deposit { to, envelope } if self.billing.is_some() => {
+                    self.on_paid_deposit(peer, &to, envelope, channel);
+                }
+                request => {
+                    let response = self.on_rpc(peer, request);
+                    let _ = self.swarm.behaviour_mut().rpc.send_response(channel, response);
+                }
+            },
             SwarmEvent::Behaviour(BehaviourEvent::Rpc(
                 request_response::Event::InboundFailure { error, .. },
             )) => warn!(%error, "rpc failed"),
@@ -238,6 +291,84 @@ impl Node {
                 debug!(%error, "incoming connection failed");
             }
             _ => {}
+        }
+    }
+
+    /// A deposit on a relay that charges: the sender's wallet needs credit
+    /// with this relay. The checks that need no chain come first, so junk
+    /// costs no RPC call.
+    fn on_paid_deposit(
+        &mut self,
+        from: PeerId,
+        to: &str,
+        envelope: Envelope,
+        channel: ResponseChannel<RelayResponse>,
+    ) {
+        let checked = to
+            .parse::<PeerId>()
+            .map_err(anyhow::Error::from)
+            .and_then(|to| self.store.can_deposit(&from, &to).map(|sender| (to, sender)));
+        match checked {
+            Ok((to, sender)) => {
+                let waiting = Waiting { from, to, envelope, channel };
+                self.waiting.entry(sender).or_default().push(waiting);
+                self.settle(sender);
+            }
+            Err(error) => self.refuse(channel, error),
+        }
+    }
+
+    /// Stores or refuses the deposits waiting on `sender`, if its quota is
+    /// known; otherwise leaves them waiting for it.
+    fn settle(&mut self, sender: Address) {
+        let Some(billing) = self.billing.as_mut() else { return };
+        while let Some(w) = self.waiting.get_mut(&sender).and_then(Vec::pop) {
+            match billing.check(sender) {
+                Decision::Wait => {
+                    self.waiting.entry(sender).or_default().push(w);
+                    return;
+                }
+                Decision::Deny(reason) => {
+                    refuse(&mut self.swarm, w.channel, anyhow::anyhow!(reason))
+                }
+                Decision::Allow => match self.store.deposit(&w.from, &w.to, &w.envelope) {
+                    Ok(id) => {
+                        billing.stored(sender);
+                        info!(%id, bytes = w.envelope.ciphertext.len(), "deposited");
+                        let _ = self
+                            .swarm
+                            .behaviour_mut()
+                            .rpc
+                            .send_response(w.channel, RelayResponse::Ok);
+                    }
+                    Err(error) => refuse(&mut self.swarm, w.channel, error),
+                },
+            }
+        }
+        self.waiting.remove(&sender);
+    }
+
+    fn refuse(&mut self, channel: ResponseChannel<RelayResponse>, error: anyhow::Error) {
+        refuse(&mut self.swarm, channel, error);
+    }
+
+    fn on_billing(&mut self, event: billing::Event) {
+        let Some(billing) = self.billing.as_mut() else { return };
+        match event {
+            billing::Event::Quota(sender, quota) => {
+                billing.on_quota(sender, &quota);
+                if quota.is_err() {
+                    for w in self.waiting.remove(&sender).unwrap_or_default() {
+                        self.refuse(
+                            w.channel,
+                            anyhow::anyhow!("could not check credit, try again"),
+                        );
+                    }
+                } else {
+                    self.settle(sender);
+                }
+            }
+            billing::Event::Charged(sender, n, result) => billing.on_charged(sender, n, result),
         }
     }
 
@@ -564,6 +695,23 @@ impl Node {
 }
 
 /// `addr` with `/p2p/<peer>` appended unless it already ends in one.
+fn refuse(
+    swarm: &mut Swarm<Behaviour>,
+    channel: ResponseChannel<RelayResponse>,
+    error: anyhow::Error,
+) {
+    warn!(%error, "rpc refused");
+    let _ =
+        swarm.behaviour_mut().rpc.send_response(channel, RelayResponse::Error(error.to_string()));
+}
+
+fn without_p2p(mut addr: Multiaddr) -> Multiaddr {
+    if let Some(Protocol::P2p(_)) = addr.iter().last() {
+        addr.pop();
+    }
+    addr
+}
+
 fn with_peer(addr: Multiaddr, peer: PeerId) -> Multiaddr {
     match addr.iter().last() {
         Some(Protocol::P2p(_)) => addr,

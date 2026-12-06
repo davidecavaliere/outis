@@ -31,6 +31,9 @@ jobs:
       # Installs the toolchain rust-toolchain.toml pins, and caches.
       - uses: actions-rust-lang/setup-rust-toolchain@v1
 
+      # Anvil, for the tests that run against a local chain.
+      - uses: foundry-rs/foundry-toolchain@v1
+
       # The TUI links OpenTUI's prebuilt native library, which is not in the
       # repo (vendor/ is ignored). The script pins the version the crate needs.
       - name: Fetch OpenTUI native library
@@ -48,6 +51,23 @@ jobs:
       # over loopback, no Docker needed.
       - name: Test
         run: cargo test --workspace --locked
+
+  # The Sonic contract: relay registry and sender credit.
+  Contracts:
+    name: contracts
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: forge fmt --check
+      - run: forge test
+      - name: Exported ABI is current
+        run: ../scripts/export-contract.sh && git diff --exit-code ../crates/outis-chain/abi
 
   # What the next release would be, so a PR shows its effect on the version
   # before it is merged. Never fails the PR.

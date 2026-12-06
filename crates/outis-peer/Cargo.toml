@@ -24,3 +24,5 @@ alloy-signer.workspace = true
 alloy-signer-local.workspace = true
 outis-relay = { path = "../outis-relay" }
 tempfile.workspace = true
+outis-chain = { path = "../outis-chain" }
+alloy = { workspace = true, features = ["node-bindings"] }

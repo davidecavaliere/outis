@@ -62,8 +62,14 @@ that opens them.
 it. The sender learns whether it was delivered directly, left in a mailbox,
 picked up from that mailbox, and read — per recipient device.
 
-**Nothing goes on a chain.** A chain may later pay relay operators; messages
-never touch one.
+**Leaving mail costs, everything else is free.** Relays list themselves in a
+contract on Sonic, with their address and a price per message. You put credit
+with your relay from your wallet; when your relay keeps mail for someone
+offline, it counts it and charges the total now and then, one transaction for
+the lot. Direct messages, receiving and fetching cost nothing, so a wallet
+with no credit still gets its mail. Withdrawing your credit waits a day, and
+the relay sees it coming. Nothing about messages goes on the chain: not who,
+not when, not how many per person.
 
 ## Try it
 
@@ -94,7 +100,18 @@ For contributors using stack-up and Docker, `/up` starts a relay behind
 Traefik at
 `relay.<worktree>.outis.localhost:8104`, a second relay federated with it at
 `relay2.<worktree>.outis.localhost:8104`, and **Bob**, an echo bot at
-`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. Point the TUI at it with
+`0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`, on a local chain (Anvil, at
+`chain.<worktree>.outis.localhost:8104`) with the contract deployed and both
+relays charging 0.001 per message. Put credit with the first relay before you
+leave mail for someone offline:
+
+```sh
+cast send --rpc-url http://chain.<worktree>.outis.localhost:8104 \
+  0x5FbDB2315678afecb367f032d93F642f64180aa3 'deposit(address)' \
+  0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f --value 0.1ether --private-key <your key>
+```
+
+Point the TUI at it with
 `--relay /dns4/relay.<worktree>.outis.localhost/tcp/8104/ws` (repeatable), or
 `OUTIS_RELAY` with a comma-separated list. Without either it uses the public
 relay.
@@ -119,13 +136,16 @@ not release. `scripts/next-version.sh` shows what the next release would be.
 | `outis-peer` | The peer engine as a library (`spawn` → `Handle`: `send`, `mark_read`, events) + a CLI |
 | `outis-tui` | Terminal client on [OpenTUI](https://opentui.com), embedding the engine |
 | `outis-bot` | Dev echo bot; signs its own delegation, which a real client never does |
+| `outis-chain` | The Sonic contract over RPC: relay registry, credit, charges |
+| `contracts/` | The contract itself (Solidity, Foundry) |
 
 `cargo test --workspace` runs unit tests and in-process end-to-end tests: real
 relays and peers over loopback, covering direct delivery, offline → mailbox →
 exactly-once delivery, relay restarts, multi-device fan-out, receipts,
 reconnection, and federated relays (lookup across relays, mail kept on the
 sender's relay and pushed to the recipient on another, failover between a
-device's relays).
+device's relays), and a paid relay against Anvil (refused without credit,
+kept after a deposit, charged). It needs Foundry's `anvil` on the PATH.
 
 ## Security
 
@@ -159,7 +179,7 @@ What's not there yet:
 ## Roadmap
 
 Expiry for inbox records, groups (MLS), a PWA built from the same core compiled to WebAssembly,
-and paying relay operators per message.
+and the contract on Sonic mainnet with the public relay charging.
 
 The design argument, decisions and their reasons are in [BRIEF.md](BRIEF.md).
 

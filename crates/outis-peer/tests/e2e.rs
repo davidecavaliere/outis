@@ -100,6 +100,7 @@ async fn spawn_relay(dir: &Path, keypair: Keypair, listen: &str, peers: Vec<Mult
         external: Vec::new(),
         data_dir: dir.to_owned(),
         peers,
+        chain: None,
     })
     .await
     .unwrap()
@@ -701,4 +702,91 @@ async fn a_relay_joining_late_catches_up_on_existing_records() {
     assert!(matches!(sent, Event::Sent { via: Via::Direct, .. }), "{sent:?}");
     expect(&mut bob, |e| matches!(e, Event::Received { text, .. } if text == "found you late"))
         .await;
+}
+
+/// Polls `check` until it holds, or fails after `TIMEOUT`.
+async fn eventually<F: std::future::Future<Output = bool>>(
+    what: &str,
+    mut check: impl FnMut() -> F,
+) {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    while !check().await {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_paid_relay_takes_mail_only_from_senders_with_credit_and_charges_for_it() {
+    use alloy::node_bindings::Anvil;
+    use alloy::primitives::U256;
+    use outis_chain::Chain;
+
+    let anvil = Anvil::new().try_spawn().expect("anvil (foundry) on PATH");
+    let rpc = anvil.endpoint();
+    let key = |i: usize| PrivateKeySigner::from(anvil.keys()[i].clone());
+    let contract = Chain::deploy(&rpc, key(0)).await.unwrap().address();
+    let reader = Chain::read(&rpc, contract).unwrap();
+    let operator = key(1);
+    let price = U256::from(1_000_000_000_000_000u64);
+
+    let dir = tempfile::tempdir().unwrap();
+    let relay = outis_relay::spawn(outis_relay::Config {
+        keypair: Keypair::generate_ed25519(),
+        listen: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+        external: Vec::new(),
+        data_dir: dir.path().to_owned(),
+        peers: Vec::new(),
+        chain: Some(outis_relay::ChainConfig {
+            rpc: rpc.clone(),
+            contract,
+            key: operator.clone(),
+            price,
+            charge_every: Duration::from_secs(1),
+        }),
+    })
+    .await
+    .unwrap();
+
+    // The relay lists itself.
+    eventually("the relay's listing", || async {
+        reader.relays().await.unwrap().iter().any(|l| l.peer_id == relay.peer_id())
+    })
+    .await;
+
+    // Anvil's third account pays; Bob is offline.
+    let (alice_wallet, bob_wallet) = (key(2), PrivateKeySigner::random());
+    let bob_device = Device::of(&bob_wallet);
+    bob_device.online(&relay).await.shutdown();
+    let mut alice = Device::of(&alice_wallet).online(&relay).await;
+
+    // No credit: the relay will not keep it.
+    alice.send(address(&bob_wallet), "on credit?");
+    let refused =
+        expect(&mut alice, |e| matches!(e, Event::Sent { .. } | Event::Undeliverable { .. })).await;
+    assert!(matches!(refused, Event::Undeliverable { .. }), "got {refused:?}");
+
+    // Ten messages' worth, then it does.
+    Chain::signing(&rpc, contract, alice_wallet.clone())
+        .unwrap()
+        .deposit(operator.address(), price * U256::from(10))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await; // the relay's refusal expires
+    alice.send(address(&bob_wallet), "paid for");
+    let sent =
+        expect(&mut alice, |e| matches!(e, Event::Sent { .. } | Event::Undeliverable { .. })).await;
+    assert!(matches!(sent, Event::Sent { via: Via::Mailbox, .. }), "got {sent:?}");
+
+    // The relay charges one message within a round or two.
+    eventually("the charge", || async {
+        reader.quota(alice_wallet.address(), operator.address()).await.unwrap().messages
+            == U256::from(9)
+    })
+    .await;
+
+    let mut bob = bob_device.online(&relay).await;
+    let events = drain(&mut bob, Duration::from_secs(2)).await;
+    let mail = received(&events);
+    assert_eq!(mail.len(), 1, "expected the paid message only, got {events:?}");
 }
