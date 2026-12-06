@@ -122,7 +122,7 @@ fn start_chat(
     };
     let peer = {
         let _runtime = runtime.enter();
-        outis_peer::spawn(Config::new(keypair, secret, delegation, relays))?
+        outis_peer::spawn(Config::new(keypair, secret, delegation, profile.ratchet_path(), relays))?
     };
     let (sender, mut events) = peer.into_parts();
 

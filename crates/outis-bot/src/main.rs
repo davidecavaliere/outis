@@ -57,7 +57,13 @@ async fn main() -> Result<()> {
     info!(address = %wallet.address(), peer_id = %keypair.public().to_peer_id(), "bot");
 
     let relay = RelayConfig { addr: args.relay, advertise: args.advertise };
-    let mut peer = outis_peer::spawn(Config::new(keypair, secret, delegation, [relay]))?;
+    let mut peer = outis_peer::spawn(Config::new(
+        keypair,
+        secret,
+        delegation,
+        profile.ratchet_path(),
+        [relay],
+    ))?;
 
     loop {
         tokio::select! {

@@ -234,7 +234,7 @@ mod tests {
     use alloy_signer_local::PrivateKeySigner;
     use libp2p::Multiaddr;
     use libp2p::identity::Keypair;
-    use outis_core::{Bytes, DelegationRequest};
+    use outis_core::{Bytes, DelegationRequest, RatchetKeys};
 
     fn relay() -> Multiaddr {
         "/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWCa4Xz2rcWVjiZiwLbiX4RMtMHg2ci7GfSTUSbWqTbYVg"
@@ -258,7 +258,11 @@ mod tests {
             DelegationRequest::new(wallet.address(), keypair.public().to_peer_id(), [9; 32]);
         let signature = wallet.sign_message_sync(request.message().as_bytes()).unwrap();
         let delegation = request.complete(Bytes::from(signature.as_bytes().to_vec())).unwrap();
-        InboxRecord::issued_at(keypair, delegation, &[relay()], at).unwrap()
+        InboxRecord::issued_at(keypair, delegation, &[relay()], keys(), at).unwrap()
+    }
+
+    fn keys() -> RatchetKeys {
+        RatchetKeys { identity: Bytes::from([1u8; 32]), prekey: Bytes::from([2u8; 32]) }
     }
 
     fn envelope(n: u8) -> Envelope {

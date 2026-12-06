@@ -24,6 +24,9 @@ struct Device {
     keypair: Keypair,
     secret: StaticSecret,
     delegation: Delegation,
+    /// Its ratchet state, kept across restarts like a real profile. Never
+    /// deleted: a test drops the `Device` while its peer still runs.
+    ratchet: std::path::PathBuf,
 }
 
 impl Device {
@@ -37,7 +40,12 @@ impl Device {
         );
         let signature = wallet.sign_message_sync(request.message().as_bytes()).unwrap();
         let delegation = request.complete(Bytes::from(signature.as_bytes().to_vec())).unwrap();
-        Self { keypair, secret, delegation }
+        Self {
+            keypair,
+            secret,
+            delegation,
+            ratchet: tempfile::tempdir().unwrap().keep().join("ratchet.json"),
+        }
     }
 
     /// Starts the device against `relay` and waits until others can reach it.
@@ -52,8 +60,13 @@ impl Device {
 
     /// Starts the device on several relays at once.
     async fn online_on(&self, relays: Vec<Multiaddr>) -> Handle {
-        let mut config =
-            Config::new(self.keypair.clone(), self.secret.clone(), self.delegation.clone(), relays);
+        let mut config = Config::new(
+            self.keypair.clone(),
+            self.secret.clone(),
+            self.delegation.clone(),
+            self.ratchet.clone(),
+            relays,
+        );
         config.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
         config.mailbox_poll = Duration::from_millis(300);
         let mut handle = outis_peer::spawn(config).unwrap();
@@ -350,8 +363,13 @@ async fn refuses_to_start_with_a_delegation_for_another_device() {
     let mut device = Device::of(&wallet);
     device.delegation = Device::of(&wallet).delegation;
 
-    let config =
-        Config::new(device.keypair, device.secret, device.delegation, [relay.addrs()[0].clone()]);
+    let config = Config::new(
+        device.keypair,
+        device.secret,
+        device.delegation,
+        device.ratchet,
+        [relay.addrs()[0].clone()],
+    );
     assert!(outis_peer::spawn(config).is_err());
 }
 

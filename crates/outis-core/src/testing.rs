@@ -20,3 +20,8 @@ pub fn delegated() -> (Keypair, Delegation) {
     let delegation = request.complete(Bytes::from(signature.as_bytes().to_vec())).unwrap();
     (keypair, delegation)
 }
+
+/// Ratchet keys for records whose ratchet nobody uses.
+pub fn keys() -> crate::RatchetKeys {
+    crate::RatchetKeys { identity: Bytes::from([1u8; 32]), prekey: Bytes::from([2u8; 32]) }
+}

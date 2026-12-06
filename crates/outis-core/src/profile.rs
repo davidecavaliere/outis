@@ -47,6 +47,11 @@ impl Profile {
         Ok(secret)
     }
 
+    /// Where the double ratchet keeps its sessions.
+    pub fn ratchet_path(&self) -> PathBuf {
+        self.dir.join("ratchet.json")
+    }
+
     pub fn delegation(&self) -> Result<Option<Delegation>> {
         read_json(&self.dir.join("delegation.json"))
     }

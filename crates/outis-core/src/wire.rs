@@ -6,14 +6,14 @@ use libp2p::identity::Keypair;
 use libp2p::{PeerId, StreamProtocol};
 use serde::{Deserialize, Serialize};
 
-use crate::{Delegation, Envelope, InboxRecord, now, signed};
+use crate::{Delegation, Envelope, InboxRecord, Ratchet, StaticSecret, now, signed};
 
 /// Peer ↔ peer: one sealed letter per request.
-pub const DIRECT_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/direct/0.1.0");
+pub const DIRECT_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/direct/0.2.0");
 /// Peer → relay: directory and mailbox.
-pub const RELAY_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/relay/0.1.0");
+pub const RELAY_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/relay/0.2.0");
 
-const LETTER_DOMAIN: &str = "outis/letter/v0";
+const LETTER_DOMAIN: &str = "outis/letter/v1";
 
 /// A message id: 16 random bytes, hex. The same on every device's copy of a
 /// message, so receipts from any of them name it.
@@ -52,9 +52,11 @@ pub enum Body {
     },
 }
 
-/// The plaintext inside an `Envelope`. Signed by the sender's device key and
-/// addressed to one device, so a letter lifted from one mailbox cannot be
-/// replayed to another device as if freshly sent to it.
+/// The plaintext inside a ratchet message. Signed by the sender's device key
+/// and addressed to one device, so a letter lifted from one mailbox cannot be
+/// replayed to another device as if freshly sent to it. It names the
+/// sender's ratchet identity key, so a session opened by someone else's
+/// key cannot pass a letter off as the device's.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Letter {
     pub id: String,
@@ -62,6 +64,7 @@ pub struct Letter {
     pub to: String,
     pub body: Body,
     pub sent_at: u64,
+    pub ratchet_key: Bytes,
     pub public_key: Bytes,
     pub signature: Bytes,
 }
@@ -73,6 +76,7 @@ struct SignedLetter<'a> {
     to: &'a str,
     body: &'a Body,
     sent_at: u64,
+    ratchet_key: &'a Bytes,
 }
 
 impl Letter {
@@ -82,13 +86,21 @@ impl Letter {
         to: PeerId,
         id: String,
         body: Body,
+        ratchet_key: Bytes,
     ) -> Result<Self> {
         let to = to.to_string();
         let sent_at = now();
         let signature = signed::sign(
             keypair,
             LETTER_DOMAIN,
-            &SignedLetter { id: &id, from: &from, to: &to, body: &body, sent_at },
+            &SignedLetter {
+                id: &id,
+                from: &from,
+                to: &to,
+                body: &body,
+                sent_at,
+                ratchet_key: &ratchet_key,
+            },
         )?;
         Ok(Self {
             id,
@@ -96,8 +108,31 @@ impl Letter {
             to,
             body,
             sent_at,
+            ratchet_key,
             public_key: Bytes::from(keypair.public().encode_protobuf()),
             signature,
+        })
+    }
+
+    /// Opens an envelope with this device's ratchet and authenticates the
+    /// letter inside: addressed to `me`, signed by the device the envelope
+    /// says it is from, naming the identity key its session runs on.
+    /// Returns the sender's address and device.
+    pub fn open(
+        ratchet: &mut Ratchet,
+        secret: &StaticSecret,
+        me: &PeerId,
+        envelope: &Envelope,
+    ) -> Result<(Address, PeerId, Letter)> {
+        ratchet.open(secret, envelope, |opened| {
+            let letter = Letter::from_bytes(opened.plaintext)?;
+            let (address, device) = letter.verify_for(me)?;
+            ensure!(device == opened.from, "letter is signed by {device}, sent as {}", opened.from);
+            ensure!(
+                letter.ratchet_key.as_ref() == opened.identity,
+                "letter names another ratchet key than its session's"
+            );
+            Ok((address, device, letter))
         })
     }
 
@@ -122,6 +157,7 @@ impl Letter {
                 to: &self.to,
                 body: &self.body,
                 sent_at: self.sent_at,
+                ratchet_key: &self.ratchet_key,
             },
             &self.signature,
         )
@@ -185,7 +221,7 @@ pub struct Mail {
 /// compare fingerprints of ranges of their records and narrow down to the
 /// ones that differ, so a relay already in sync costs one round trip and a
 /// relay behind by a few records receives only those.
-pub const FEDERATION_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/federation/0.2.0");
+pub const FEDERATION_PROTOCOL: StreamProtocol = StreamProtocol::new("/outis/federation/0.3.0");
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FederationRequest {
@@ -222,7 +258,7 @@ mod tests {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
         let body = Body::Receipt { of: new_message_id(), kind: ReceiptKind::Delivered };
-        let letter = Letter::write(&keypair, from, to, new_message_id(), body).unwrap();
+        let letter = Letter::write(&keypair, from, to, new_message_id(), body, ratchet()).unwrap();
 
         let mut other_id = letter.clone();
         other_id.id = new_message_id();
@@ -249,7 +285,8 @@ mod tests {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
         let letter =
-            Letter::write(&keypair, from.clone(), to, new_message_id(), text("hi")).unwrap();
+            Letter::write(&keypair, from.clone(), to, new_message_id(), text("hi"), ratchet())
+                .unwrap();
         let (address, device) = letter.verify_for(&to).unwrap();
         assert_eq!(address, from.address());
         assert_eq!(device, keypair.public().to_peer_id());
@@ -259,7 +296,8 @@ mod tests {
     fn rejects_delivery_to_another_device() {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
-        let letter = Letter::write(&keypair, from, to, new_message_id(), text("hi")).unwrap();
+        let letter =
+            Letter::write(&keypair, from, to, new_message_id(), text("hi"), ratchet()).unwrap();
         assert!(letter.verify_for(&peer_keypair().public().to_peer_id()).is_err());
     }
 
@@ -268,7 +306,7 @@ mod tests {
         let (keypair, from) = delegated();
         let to = peer_keypair().public().to_peer_id();
         let mut letter =
-            Letter::write(&keypair, from, to, new_message_id(), text("pay 1")).unwrap();
+            Letter::write(&keypair, from, to, new_message_id(), text("pay 1"), ratchet()).unwrap();
         letter.body = text("pay 1000");
         assert!(letter.verify_for(&to).is_err());
     }
@@ -279,23 +317,87 @@ mod tests {
         let (_, alice) = delegated();
         let to = peer_keypair().public().to_peer_id();
         let letter =
-            Letter::write(&peer_keypair(), alice, to, new_message_id(), text("it's me")).unwrap();
+            Letter::write(&peer_keypair(), alice, to, new_message_id(), text("it's me"), ratchet())
+                .unwrap();
         assert!(letter.verify_for(&to).is_err());
     }
 
-    #[test]
-    fn survives_seal_and_open() {
-        let (keypair, from) = delegated();
-        let secret = StaticSecret::random_from_rng(chacha20poly1305::aead::OsRng);
-        let public = x25519_dalek::PublicKey::from(&secret).to_bytes();
-        let to = peer_keypair().public().to_peer_id();
-
-        let letter = Letter::write(&keypair, from, to, new_message_id(), text("sealed")).unwrap();
-        let envelope = crate::seal(&public, &letter.to_bytes().unwrap()).unwrap();
-        let opened = Letter::from_bytes(&crate::open(&secret, &envelope).unwrap()).unwrap();
-        assert_eq!(opened.body, text("sealed"));
-        assert!(opened.verify_for(&to).is_ok());
+    fn ratchet() -> Bytes {
+        Bytes::from([1u8; 32])
     }
 
-    use crate::StaticSecret;
+    /// A device as `Letter::open` sees it: keys, delegation, ratchet.
+    struct Device {
+        keypair: Keypair,
+        from: Delegation,
+        secret: StaticSecret,
+        ratchet: Ratchet,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Device {
+        fn new() -> Self {
+            let (keypair, from) = delegated();
+            let dir = tempfile::tempdir().unwrap();
+            let secret = crate::generate_encryption_secret();
+            let ratchet = Ratchet::load(&dir.path().join("ratchet.json"), &secret).unwrap();
+            Self { keypair, from, secret, ratchet, _dir: dir }
+        }
+
+        fn id(&self) -> PeerId {
+            self.keypair.public().to_peer_id()
+        }
+
+        fn letter(&self, to: &Device, ratchet_key: Bytes) -> Letter {
+            Letter::write(
+                &self.keypair,
+                self.from.clone(),
+                to.id(),
+                new_message_id(),
+                text("hi"),
+                ratchet_key,
+            )
+            .unwrap()
+        }
+
+        fn seal(&mut self, as_from: PeerId, to: &Device, letter: &Letter) -> Envelope {
+            let public = x25519_dalek::PublicKey::from(&to.secret).to_bytes();
+            let keys = to.ratchet.keys();
+            self.ratchet
+                .seal(as_from, to.id(), &public, &keys, &letter.to_bytes().unwrap())
+                .unwrap()
+        }
+
+        fn open(&mut self, envelope: &Envelope) -> Result<(Address, PeerId, Letter)> {
+            let me = self.id();
+            Letter::open(&mut self.ratchet, &self.secret, &me, envelope)
+        }
+    }
+
+    #[test]
+    fn opens_through_the_ratchet() {
+        let (mut alice, mut bob) = (Device::new(), Device::new());
+        let letter = alice.letter(&bob, alice.ratchet.keys().identity);
+        let envelope = alice.seal(alice.id(), &bob, &letter);
+        let (address, device, opened) = bob.open(&envelope).unwrap();
+        assert_eq!((address, device), (alice.from.address(), alice.id()));
+        assert_eq!(opened.body, text("hi"));
+    }
+
+    #[test]
+    fn rejects_a_letter_naming_another_ratchet_key() {
+        // Mallory's own session, carrying a letter Alice signed for Bob.
+        let (alice, mut mallory, mut bob) = (Device::new(), Device::new(), Device::new());
+        let letter = alice.letter(&bob, alice.ratchet.keys().identity);
+        let envelope = mallory.seal(alice.id(), &bob, &letter);
+        assert!(bob.open(&envelope).is_err());
+    }
+
+    #[test]
+    fn rejects_a_letter_sent_as_another_device() {
+        let (mut alice, mut bob) = (Device::new(), Device::new());
+        let letter = alice.letter(&bob, alice.ratchet.keys().identity);
+        let envelope = alice.seal(peer_keypair().public().to_peer_id(), &bob, &letter);
+        assert!(bob.open(&envelope).is_err());
+    }
 }
