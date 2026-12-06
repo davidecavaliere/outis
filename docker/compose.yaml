@@ -18,11 +18,51 @@ x-rust-env: &rust-env
   CARGO_TARGET_DIR: /app/target/docker/target
   RUST_LOG: info
 
+# Paid mailboxes on the local chain. The contract is the first thing Anvil's
+# account #0 deploys, so its address is always the same.
+x-chain-env: &chain-env
+  OUTIS_CHAIN_RPC: http://${SLUG}-chain:8545
+  OUTIS_CONTRACT: "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+
 services:
+  # A local chain: Anvil, reachable from the host at chain.${SLUG}.outis.localhost.
+  chain:
+    image: ghcr.io/foundry-rs/foundry:latest
+    restart: unless-stopped
+    entrypoint: [anvil, --host, 0.0.0.0]
+    networks:
+      stack:
+        aliases: ["${SLUG}-chain"]
+
+  # Deploys the contract once Anvil is up, then exits.
+  contract:
+    image: ghcr.io/foundry-rs/foundry:latest
+    depends_on: [chain]
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /app/contracts
+    volumes:
+      - ..:/app
+    environment:
+      HOME: /tmp
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        until cast block-number --rpc-url http://${SLUG}-chain:8545 >/dev/null 2>&1; do sleep 1; done;
+        cast code --rpc-url http://${SLUG}-chain:8545 0x5FbDB2315678afecb367f032d93F642f64180aa3 | grep -qv '^0x$' ||
+        forge create src/Outis.sol:Outis --broadcast --rpc-url http://${SLUG}-chain:8545
+        --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+    networks:
+      - stack
+
   relay:
     <<: *rust
+    depends_on:
+      contract: { condition: service_completed_successfully }
     environment:
-      <<: *rust-env
+      <<: [*rust-env, *chain-env]
+      # Anvil account #8: lists the relay and is paid. Public, dev only.
+      OUTIS_OPERATOR_KEY: dbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97
     command:
       - cargo
       - run
@@ -39,6 +79,9 @@ services:
       - --external=/dns4/${SLUG}-relay/tcp/4001
       - --key-file=/app/target/docker/${SLUG}/relay.key
       - --data-dir=/app/target/docker/${SLUG}/relay-data
+      # 0.001 S a message, charged every minute.
+      - --price=1000000000000000
+      - --charge-every=60
     networks:
       stack:
         aliases: ["${SLUG}-relay"]
@@ -49,7 +92,9 @@ services:
     <<: *rust
     depends_on: [relay]
     environment:
-      <<: *rust-env
+      <<: [*rust-env, *chain-env]
+      # Anvil account #9.
+      OUTIS_OPERATOR_KEY: 2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6
     command:
       - cargo
       - run
@@ -64,6 +109,8 @@ services:
       - --peer=/dns4/${SLUG}-relay/tcp/4001
       - --key-file=/app/target/docker/${SLUG}/relay2.key
       - --data-dir=/app/target/docker/${SLUG}/relay2-data
+      - --price=1000000000000000
+      - --charge-every=60
     networks:
       stack:
         aliases: ["${SLUG}-relay2"]

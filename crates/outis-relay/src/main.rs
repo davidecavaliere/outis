@@ -50,6 +50,11 @@ struct Args {
     #[arg(long, default_value = "operator.key")]
     operator_key_file: PathBuf,
 
+    /// The operator key itself, hex, instead of the file. For containers and
+    /// local chains.
+    #[arg(long, env = "OUTIS_OPERATOR_KEY", hide_env_values = true)]
+    operator_key: Option<PrivateKeySigner>,
+
     /// Wei per message left in a mailbox.
     #[arg(long, default_value_t = U256::ZERO)]
     price: U256,
@@ -72,7 +77,10 @@ async fn main() -> Result<()> {
         (Some(rpc), Some(contract)) => Some(outis_relay::ChainConfig {
             rpc,
             contract,
-            key: load_or_create_operator(&args.operator_key_file)?,
+            key: match args.operator_key {
+                Some(key) => key,
+                None => load_or_create_operator(&args.operator_key_file)?,
+            },
             price: args.price,
             charge_every: Duration::from_secs(args.charge_every),
         }),
