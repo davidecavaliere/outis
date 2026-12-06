@@ -4067,7 +4067,7 @@ checksum = "4fd61de661af3aa1b546e666101fcbfa034b564b2a18d9f1af2aaf5de1ed74ed"
 
 [[package]]
 name = "outis-bot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alloy-signer",
  "alloy-signer-local",
@@ -4084,7 +4084,7 @@ dependencies = [
 
 [[package]]
 name = "outis-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alloy-primitives",
  "alloy-signer",
@@ -4103,7 +4103,7 @@ dependencies = [
 
 [[package]]
 name = "outis-peer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alloy-signer",
  "alloy-signer-local",
@@ -4123,7 +4123,7 @@ dependencies = [
 
 [[package]]
 name = "outis-relay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alloy-signer",
  "alloy-signer-local",
@@ -4143,7 +4143,7 @@ dependencies = [
 
 [[package]]
 name = "outis-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "alloy-signer",
  "alloy-signer-local",

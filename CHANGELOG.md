@@ -3,6 +3,16 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.2.0](https://github.com/davidecavaliere/outis/compare/v0.1.0...v0.2.0) (2026-12-06)
+
+### 🚀 Features
+
+- **core:** Forward secrecy with a double ratchet ([c3db200](https://github.com/davidecavaliere/outis/commit/c3db200c5996557a5ed71de103fd0580861dd45c))
+
+**BREAKING:** inbox records, letters and the direct, relay and
+federation protocols changed version; old peers and relays cannot talk
+to new ones. Rust 1.96 is now the minimum.
+
 ## [0.1.0](https://github.com/davidecavaliere/outis/releases/tag/v0.1.0) (2026-12-06)
 
 ### 🚀 Features
