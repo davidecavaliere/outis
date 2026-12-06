@@ -56,11 +56,11 @@ struct Args {
     operator_key: Option<PrivateKeySigner>,
 
     /// Wei per message left in a mailbox.
-    #[arg(long, default_value_t = U256::ZERO)]
+    #[arg(long, env = "OUTIS_PRICE", default_value_t = U256::ZERO)]
     price: U256,
 
     /// Seconds between charges.
-    #[arg(long, default_value_t = 600)]
+    #[arg(long, env = "OUTIS_CHARGE_EVERY", default_value_t = 600)]
     charge_every: u64,
 }
 
