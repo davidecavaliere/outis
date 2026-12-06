@@ -116,6 +116,10 @@ pub async fn spawn(config: Config) -> Result<Relay> {
         .map(|chain| Billing::open(chain, &config.data_dir, billing_tx.clone()))
         .transpose()?;
 
+    // WebRTC's DTLS goes through rustls, and the tree enables both of its
+    // crypto backends, so it cannot pick one by itself: the first WebRTC
+    // handshake would panic.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let certificate = webrtc_certificate(&config.data_dir)?;
     let mut swarm = build_swarm(config.keypair, certificate).await?;
     for addr in &config.listen {
