@@ -10,6 +10,7 @@
 //! A lost device costs nothing: sign a delegation for the new one.
 
 mod delegation;
+#[cfg(unix)]
 mod profile;
 mod ratchet;
 mod record;
@@ -19,12 +20,15 @@ mod signed;
 mod testing;
 pub mod wire;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 pub use alloy_primitives::{Address, Bytes};
 pub use delegation::{Delegation, DelegationRequest};
+#[cfg(unix)]
 pub use profile::{Profile, load_or_create_keypair};
-pub use ratchet::{Opened, Ratchet, RatchetKeys};
+#[cfg(unix)]
+pub use ratchet::FileStore;
+pub use ratchet::{Opened, Ratchet, RatchetKeys, RatchetStore};
 pub use record::{InboxRecord, now_millis};
 pub use seal::{Envelope, open, seal};
 pub use x25519_dalek::StaticSecret;

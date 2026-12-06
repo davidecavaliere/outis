@@ -18,8 +18,18 @@ serde_json.workspace = true
 sha2.workspace = true
 vodozemac.workspace = true
 x25519-dalek.workspace = true
+# std::time on machines, the JS clock in browsers (where SystemTime panics).
+web-time = "1"
 
 [dev-dependencies]
 alloy-signer.workspace = true
 alloy-signer-local.workspace = true
 tempfile.workspace = true
+
+# In the browser randomness comes from the Web Crypto API; every getrandom
+# in the tree needs telling (0.3 and 0.4 also read the cfg in
+# .cargo/config.toml).
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

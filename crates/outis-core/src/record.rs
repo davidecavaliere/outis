@@ -17,8 +17,8 @@ use crate::{Delegation, RatchetKeys, signed};
 const DOMAIN: &str = "outis/inbox-record/v1";
 
 pub fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
 }

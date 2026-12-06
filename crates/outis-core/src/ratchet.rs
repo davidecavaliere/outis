@@ -16,9 +16,7 @@
 //! and an Olm ciphertext.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 use alloy_primitives::Bytes;
@@ -84,7 +82,7 @@ struct Remote {
 /// A device's ratchet state, saved after every change: losing it would
 /// leave every session's next message unreadable.
 pub struct Ratchet {
-    path: PathBuf,
+    store: Box<dyn RatchetStore>,
     key: [u8; 32],
     account: Account,
     prekey_since: u64,
@@ -110,22 +108,68 @@ struct StoredSession {
     session: String,
 }
 
+/// Where the ratchet state lives between runs: a file on a machine, browser
+/// storage in a web page. It is written after every message, encrypted.
+pub trait RatchetStore: Send {
+    fn read(&self) -> Result<Option<String>>;
+    fn write(&self, state: &str) -> Result<()>;
+}
+
+/// The state in a file, readable by its owner only.
+#[cfg(unix)]
+pub struct FileStore(pub PathBuf);
+
+#[cfg(unix)]
+impl RatchetStore for FileStore {
+    fn read(&self) -> Result<Option<String>> {
+        match std::fs::read_to_string(&self.0) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {}", self.0.display())),
+        }
+    }
+
+    /// Written aside and renamed: a crash mid-write must not lose the
+    /// sessions.
+    fn write(&self, state: &str) -> Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let temp = self.0.with_extension("tmp");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)
+            .with_context(|| format!("writing {}", temp.display()))?;
+        file.write_all(state.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp, &self.0).with_context(|| format!("writing {}", self.0.display()))
+    }
+}
+
 impl Ratchet {
-    /// Loads the state at `path`, or starts a new one there. Pickles are
-    /// encrypted with a key derived from the device's encryption secret.
+    /// Loads the state in the file at `path`, or starts a new one there.
+    #[cfg(unix)]
     pub fn load(path: &Path, secret: &StaticSecret) -> Result<Self> {
+        Self::load_from(Box::new(FileStore(path.to_owned())), secret)
+    }
+
+    /// Loads the state kept in `store`, or starts a new one there. Pickles are
+    /// encrypted with a key derived from the device's encryption secret.
+    pub fn load_from(store: Box<dyn RatchetStore>, secret: &StaticSecret) -> Result<Self> {
         let mut key = [0u8; 32];
         Hkdf::<Sha256>::new(None, secret.as_bytes())
             .expand(b"outis/ratchet-pickle/v0", &mut key)
             .expect("32 bytes is a valid HKDF-SHA256 output length");
 
-        let mut ratchet = if path.exists() {
-            Self::read(path, key)?
+        let mut ratchet = if let Some(text) = store.read()? {
+            Self::parse(store, &text, key)?
         } else {
             let mut account = Account::new();
             account.generate_fallback_key();
             Self {
-                path: path.to_owned(),
+                store,
                 key,
                 account,
                 prekey_since: now(),
@@ -141,14 +185,11 @@ impl Ratchet {
         Ok(ratchet)
     }
 
-    fn read(path: &Path, key: [u8; 32]) -> Result<Self> {
-        let text =
-            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let stored: Stored =
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    fn parse(store: Box<dyn RatchetStore>, text: &str, key: [u8; 32]) -> Result<Self> {
+        let stored: Stored = serde_json::from_str(text).context("parsing the ratchet state")?;
         let account = Account::from_pickle(
             AccountPickle::from_encrypted(&stored.account, &key)
-                .map_err(|e| anyhow!("{}: {e}", path.display()))?,
+                .map_err(|e| anyhow!("ratchet account: {e}"))?,
         );
         let mut sessions = HashMap::new();
         for (device, list) in stored.sessions {
@@ -165,11 +206,11 @@ impl Ratchet {
                     })
                 })
                 .collect::<Result<Vec<_>>>()
-                .with_context(|| format!("{}: session with {device}", path.display()))?;
+                .with_context(|| format!("ratchet session with {device}"))?;
             sessions.insert(device, list);
         }
         Ok(Self {
-            path: path.to_owned(),
+            store,
             key,
             account,
             prekey_since: stored.prekey_since,
@@ -198,19 +239,7 @@ impl Ratchet {
                 .collect(),
             seen: self.seen.iter().cloned().collect(),
         };
-        // Written aside and renamed: a crash mid-write must not lose the
-        // sessions.
-        let temp = self.path.with_extension("tmp");
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temp)
-            .with_context(|| format!("writing {}", temp.display()))?;
-        file.write_all(&serde_json::to_vec(&stored)?)?;
-        file.sync_all()?;
-        fs::rename(&temp, &self.path).with_context(|| format!("writing {}", self.path.display()))
+        self.store.write(&serde_json::to_string(&stored)?)
     }
 
     /// This device's keys, for its inbox record.
@@ -344,7 +373,8 @@ mod tests {
         }
 
         fn reload(&mut self) {
-            self.ratchet = Ratchet::load(&self.ratchet.path.clone(), &self.secret).unwrap();
+            self.ratchet =
+                Ratchet::load(&self._dir.path().join("ratchet.json"), &self.secret).unwrap();
         }
 
         fn public(&self) -> [u8; 32] {
@@ -454,7 +484,7 @@ mod tests {
     #[test]
     fn the_state_on_disk_holds_no_key_in_the_clear() {
         let alice = Device::new();
-        let text = fs::read_to_string(&alice.ratchet.path).unwrap();
+        let text = std::fs::read_to_string(alice._dir.path().join("ratchet.json")).unwrap();
         let stored: Stored = serde_json::from_str(&text).unwrap();
         assert!(AccountPickle::from_encrypted(&stored.account, &[0; 32]).is_err());
     }
