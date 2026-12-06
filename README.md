@@ -96,7 +96,9 @@ profile with `--profile <name>` to talk to yourself.
 
 ### In the browser
 
-`web/` is the same thing as a PWA: the engine is the Rust code compiled to
+`web/` is the same thing as a PWA, live at
+[davidecavaliere.github.io/outis](https://davidecavaliere.github.io/outis/) from each
+release: the engine is the Rust code compiled to
 WebAssembly, and the screen is the TUI's, keys included. A page can't open a
 plain socket, so it reaches relays over WebRTC: each relay listens on UDP
 4003 with a self-signed certificate whose hash goes in its address, so no
