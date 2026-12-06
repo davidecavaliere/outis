@@ -1,0 +1,49 @@
+<o-rain />
+<main class="o-panel focused card">
+  <span class="o-title">Link this device</span>
+
+  <h1><span class="logo">outis</span> <span class="o-muted">Οὖτις · nobody</span></h1>
+  <p>
+    Your identity is a wallet you already hold. It signs one statement, once: <em>this device acts for
+    my address</em>. It never signs messages and never sees them.
+  </p>
+
+  @if (device$ | async; as device) {
+    <p class="o-muted id">device <span class="o-fg">{{ device.peerId }}</span></p>
+  }
+
+  @if (wallet.available) {
+    <section>
+      <h2><span class="o-accent">1</span> with the wallet in this browser</h2>
+      <button type="button" class="go" (click)="withWallet()">
+        <span class="o-key">›</span> link with my wallet
+      </button>
+    </section>
+  }
+
+  <section>
+    <h2><span class="o-accent">{{ wallet.available ? 2 : 1 }}</span> with any EIP-191 wallet</h2>
+    @if (link$ | async; as link) {
+      <p class="o-muted">Sign this with <span class="o-fg">{{ link.address }}</span> (MetaMask, Rabby, Frame, <code>cast wallet sign</code>):</p>
+      <pre class="message" tabindex="0">{{ link.message }}</pre>
+      <button type="button" class="ghost" (click)="copy(link.message)"><span class="o-key">⧉</span> copy the message</button>
+      <form class="line" (submit)="$event.preventDefault(); paste()">
+        <label for="signature" class="o-accent">signature ›</label>
+        <input id="signature" autocomplete="off" spellcheck="false" placeholder="0x…"
+          [value]="signature()" (input)="signature.set($any($event.target).value)" />
+        <button type="submit" class="ghost">link</button>
+      </form>
+    } @else {
+      <form class="line" (submit)="$event.preventDefault(); ask()">
+        <label for="address" class="o-accent">address ›</label>
+        <input id="address" autocomplete="off" spellcheck="false" placeholder="0x…"
+          [value]="address()" (input)="address.set($any($event.target).value)" />
+        <button type="submit" class="ghost">show message</button>
+      </form>
+    }
+  </section>
+
+  @if (notice$ | async; as notice) {
+    <p role="status" [class]="notice.error ? 'o-error' : 'o-success'">{{ notice.error ? '✗' : '✓' }} {{ notice.text }}</p>
+  }
+</main>

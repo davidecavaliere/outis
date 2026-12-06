@@ -156,3 +156,48 @@ jobs:
           for host in $HOSTS; do
             ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$host" "$TAG"
           done
+
+  # The PWA, on GitHub Pages at /outis/: the release's engine compiled to
+  # WebAssembly and the Angular build, both from the tag.
+  Web:
+    needs: Version
+    if: needs.Version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.Version.outputs.tag }}
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-unknown-unknown
+          rustflags: ''
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      # RUSTFLAGS from the environment would replace .cargo/config.toml's,
+      # and with them the cfg that points getrandom at the Web Crypto API.
+      - name: Engine (WebAssembly)
+        run: scripts/build-wasm.sh
+        env:
+          RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
+      - name: Build
+        run: npx ng build --base-href /outis/
+        working-directory: web
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist/outis/browser
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,111 @@
+:host {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: var(--fx-m);
+}
+
+.card {
+  position: relative;
+  z-index: 1;
+  width: min(78ch, 100%);
+  padding: calc(var(--o-cell) * 1.2) 3ch var(--o-cell);
+  background: rgb(3 8 6 / 88%);
+  backdrop-filter: blur(3px);
+  animation: boot 700ms steps(14) both;
+}
+
+h1 {
+  font: inherit;
+  font-size: 1.6em;
+  margin: 0 0 var(--o-cell);
+  .logo {
+    font-family: var(--o-display);
+    margin-right: 1ch;
+    color: var(--o-accent);
+    text-shadow: 0 0 12px rgb(57 243 216 / 65%);
+  }
+}
+
+h2 {
+  font: inherit;
+  margin: var(--o-cell) 0 calc(var(--o-cell) / 2);
+}
+
+p {
+  margin: 0 0 calc(var(--o-cell) / 2);
+}
+
+em {
+  color: var(--o-success);
+  font-style: normal;
+}
+
+.id {
+  overflow-wrap: anywhere;
+}
+
+.o-fg {
+  color: var(--o-fg);
+}
+
+.message {
+  margin: 0 0 calc(var(--o-cell) / 2);
+  padding: calc(var(--o-cell) / 2) 1ch;
+  border-left: 2px solid var(--o-success);
+  background: var(--o-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--o-fg);
+}
+
+.line {
+  display: flex;
+  gap: 1ch;
+  align-items: center;
+  border-bottom: 1px solid var(--o-border);
+  &:focus-within {
+    border-color: var(--o-focus);
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: 0;
+    outline: none;
+    caret-color: var(--o-success);
+  }
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 1px solid var(--o-border);
+  border-radius: 4px;
+  padding: 0 1.5ch;
+  &:hover {
+    border-color: var(--o-accent);
+    color: var(--o-accent);
+  }
+}
+
+.go {
+  border-color: var(--o-success);
+  color: var(--o-success);
+  box-shadow: var(--o-glow);
+  padding: calc(var(--o-cell) / 4) 2ch;
+}
+
+.ghost {
+  border-color: transparent;
+}
+
+// Drawn top to bottom, like a terminal; the title above the border stays in.
+@keyframes boot {
+  from {
+    clip-path: inset(calc(var(--o-cell) * -1) 0 100% 0);
+  }
+  to {
+    clip-path: inset(calc(var(--o-cell) * -1) 0 0 0);
+  }
+}

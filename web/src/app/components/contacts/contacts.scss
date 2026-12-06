@@ -1,0 +1,60 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--o-cell) / 2) 0 0;
+}
+
+// Scroll inside: the panel itself must not clip its title.
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+li {
+  display: flex;
+  gap: 0.5ch;
+  padding: 0 1ch 0 0;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover {
+    background: rgb(255 255 255 / 3%);
+  }
+
+  &.active {
+    background: var(--o-selection);
+    .bar {
+      color: var(--o-success);
+      text-shadow: var(--o-glow);
+    }
+  }
+}
+
+.bar {
+  width: 1ch;
+}
+
+.nick {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unread {
+  color: var(--o-bg);
+  background: var(--o-accent);
+  padding: 0 0.6ch;
+  border-radius: 3px;
+}
+
+.empty {
+  margin: 0;
+  padding: 0 1ch;
+}

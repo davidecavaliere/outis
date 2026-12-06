@@ -69,6 +69,53 @@ jobs:
       - name: Exported ABI is current
         run: ../scripts/export-contract.sh && git diff --exit-code ../crates/outis-chain/abi
 
+  # The PWA: the engine compiled to WebAssembly, the Angular app's unit tests,
+  # and two browsers talking through a real relay over WebRTC.
+  Web:
+    name: web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-unknown-unknown
+          rustflags: ''
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      # RUSTFLAGS from the environment would replace .cargo/config.toml's, and
+      # with them the cfg that points getrandom at the Web Crypto API.
+      - name: Engine (WebAssembly)
+        run: ../scripts/build-wasm.sh
+        env:
+          RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
+      - name: Unit tests
+        run: npx ng test --watch=false
+      - name: Build
+        run: npx ng build
+      - name: Relay for the end-to-end tests
+        run: cargo build -p outis-relay --locked
+        env:
+          RUSTFLAGS: -D warnings
+      - run: npx playwright install --with-deps chromium
+      - name: End to end
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright
+          path: web/test-results
+          retention-days: 7
+
   # What the next release would be, so a PR shows its effect on the version
   # before it is merged. Never fails the PR.
   Next_Version:

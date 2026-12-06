@@ -1,0 +1,144 @@
+import { AsyncPipe } from '@angular/common';
+import { Component, inject, signal, viewChild } from '@angular/core';
+import { filter, take } from 'rxjs';
+import { keyName } from './keys';
+import { Chat } from './pages/chat/chat';
+import { Onboarding } from './pages/onboarding/onboarding';
+import { AppStore } from './store/app.store';
+
+/**
+ * Picks the screen by phase and owns the keyboard: the same keys as the TUI,
+ * wherever focus is.
+ */
+@Component({
+  selector: 'o-root',
+  imports: [AsyncPipe, Chat, Onboarding],
+  template: `
+    @switch (phase$ | async) {
+      @case ('link') {
+        <o-onboarding />
+      }
+      @case ('chat') {
+        <o-chat [zone]="zone()" />
+      }
+      @case ('broken') {
+        <main class="broken o-panel">
+          <span class="o-title">outis</span>
+          <p class="o-error">✗ {{ error$ | async }}</p>
+          <p class="o-muted">Reload to try again.</p>
+        </main>
+      }
+      @default {
+        <p class="boot o-muted" role="status"><span class="o-success">▊</span> starting the engine…</p>
+      }
+    }
+  `,
+  styles: `
+    .boot {
+      padding: var(--fx-m);
+    }
+    .boot span {
+      animation: blink 1s steps(1) infinite;
+    }
+    .broken {
+      margin: var(--fx-xl) auto;
+      max-width: 72ch;
+      padding: var(--o-cell) 2ch;
+    }
+    @keyframes blink {
+      50% {
+        opacity: 0;
+      }
+    }
+  `,
+  host: { '(document:keydown)': 'onKey($event)' },
+})
+export class App {
+  private readonly store = inject(AppStore);
+  readonly phase$ = this.store.select((s) => s.phase);
+  readonly error$ = this.store.select((s) => s.error);
+  readonly zone = signal<'list' | 'composer'>('composer');
+  private readonly chat = viewChild(Chat);
+  private state = { help: false, prompt: false, chat: false };
+
+  constructor() {
+    const params = new URLSearchParams(location.search);
+    const profile = params.get('profile') ?? 'default';
+    // `?relay=` (repeatable) dials those instead of the registry's.
+    const relays = params.getAll('relay');
+    this.store.dispatch('boot', profile);
+    this.store
+      .select((s) => s.phase === 'chat' && !!s.device?.address)
+      .pipe(filter(Boolean), take(1))
+      .subscribe(() => this.store.dispatch('startEngine', relays));
+    this.store
+      .select((s) => ({ help: s.help, prompt: !!s.prompt, chat: s.phase === 'chat' }))
+      .subscribe((s) => (this.state = s));
+  }
+
+  onKey(event: KeyboardEvent): void {
+    if (!this.state.chat) return;
+    const key = keyName(event);
+    const run = (action: () => void) => {
+      event.preventDefault();
+      action();
+    };
+    const d = this.store;
+    if (this.state.help) {
+      if (['escape', 'f1', '?', 'q'].includes(key)) run(() => d.dispatch('toggleHelp'));
+      return;
+    }
+    if (this.state.prompt) {
+      if (key === 'escape') run(() => d.dispatch('closePrompt'));
+      return;
+    }
+    const global: Record<string, () => void> = {
+      f1: () => d.dispatch('toggleHelp'),
+      tab: () => this.switchZone(),
+      'shift+tab': () => this.switchZone(),
+      'ctrl+n': () => d.dispatch('openPrompt', 'new'),
+      // Most browsers keep ctrl+n for a new window.
+      'alt+n': () => d.dispatch('openPrompt', 'new'),
+      'ctrl+r': () => d.dispatch('openPrompt', 'rename'),
+      'alt+i': () => d.dispatch('toggleDetails'),
+      'ctrl+y': () => d.dispatch('copy', 'mine'),
+      'alt+y': () => d.dispatch('copy', 'theirs'),
+      'alt+up': () => d.dispatch('step', -1),
+      'alt+k': () => d.dispatch('step', -1),
+      'alt+down': () => d.dispatch('step', 1),
+      'alt+j': () => d.dispatch('step', 1),
+    };
+    if (global[key]) return run(global[key]);
+    if (this.zone() !== 'list') return;
+    const list: Record<string, () => void> = {
+      j: () => d.dispatch('step', 1),
+      down: () => d.dispatch('step', 1),
+      k: () => d.dispatch('step', -1),
+      up: () => d.dispatch('step', -1),
+      g: () => d.dispatch('step', -Infinity),
+      home: () => d.dispatch('step', -Infinity),
+      G: () => d.dispatch('step', Infinity),
+      end: () => d.dispatch('step', Infinity),
+      enter: () => this.switchZone(),
+      l: () => this.switchZone(),
+      n: () => d.dispatch('openPrompt', 'new'),
+      a: () => d.dispatch('openPrompt', 'new'),
+      r: () => d.dispatch('openPrompt', 'rename'),
+      i: () => d.dispatch('toggleDetails'),
+      y: () => d.dispatch('copy', 'theirs'),
+      Y: () => d.dispatch('copy', 'mine'),
+      '?': () => d.dispatch('toggleHelp'),
+    };
+    if (list[key]) run(list[key]);
+  }
+
+  private switchZone(): void {
+    const next = this.zone() === 'list' ? 'composer' : 'list';
+    this.zone.set(next);
+    if (next === 'composer') {
+      this.chat()?.focusComposer();
+    } else {
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
+  }
+}

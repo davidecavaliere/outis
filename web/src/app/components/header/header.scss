@@ -1,0 +1,58 @@
+:host {
+  height: var(--o-cell);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.logo {
+  font-family: var(--o-display);
+  color: var(--o-accent);
+  text-shadow: 0 0 8px rgb(57 243 216 / 55%);
+  letter-spacing: 0.05em;
+}
+
+.me {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--o-muted);
+  cursor: copy;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  &:hover {
+    color: var(--o-fg);
+  }
+}
+
+.grow {
+  flex: 1;
+}
+
+.conn {
+  &.online {
+    color: var(--o-success);
+    .dot {
+      text-shadow: var(--o-glow);
+      animation: pulse 2.4s ease-in-out infinite;
+    }
+  }
+  &.connecting {
+    color: var(--o-muted);
+  }
+  &.reconnecting {
+    color: var(--o-warning);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (max-width: 720px) {
+  .hint,
+  .relay {
+    display: none;
+  }
+}

@@ -80,7 +80,7 @@ and macOS arm64, each a single binary. To build from source you need Rust
 
 ```sh
 scripts/fetch-opentui.sh          # the TUI's native renderer (prebuilt, from the OpenTUI release)
-cargo run -p outis-relay          # a relay on :4001 (TCP), :4001 (QUIC), :4002 (WebSocket)
+cargo run -p outis-relay          # a relay on :4001 (TCP, QUIC), :4002 (WebSocket), :4003 (WebRTC, for browsers)
 cargo run -p outis-tui -- --relay /ip4/127.0.0.1/tcp/4002/ws
 ```
 
@@ -93,6 +93,28 @@ profile with `--profile <name>` to talk to yourself.
 
 `outis-peer` is the same engine as a line-mode CLI (`delegate`, `whoami`,
 `run`), handy for scripting.
+
+### In the browser
+
+`web/` is the same thing as a PWA, live at
+[davidecavaliere.github.io/outis](https://davidecavaliere.github.io/outis/) from each
+release: the engine is the Rust code compiled to
+WebAssembly, and the screen is the TUI's, keys included. A page can't open a
+plain socket, so it reaches relays over WebRTC: each relay listens on UDP
+4003 with a self-signed certificate whose hash goes in its address, so no
+domain or CA is needed. Linking takes one click with an injected wallet, or a
+pasted signature from any other.
+
+```sh
+scripts/build-wasm.sh             # the engine, into web/src/wasm (needs wasm-pack)
+cd web && npm ci && npm start     # http://localhost:4200
+```
+
+It reads relays from the registry. To use a local one, pass the WebRTC address
+the relay prints: `http://localhost:4200/?relay=/ip4/127.0.0.1/udp/4003/webrtc-direct/certhash/…/p2p/…`.
+`?profile=<name>` keeps a second identity in the same browser. `npm test` runs
+the unit tests; `npm run e2e` runs two browsers against a real relay (build it
+first with `cargo build -p outis-relay`).
 
 ### A local network with someone to talk to
 
@@ -138,6 +160,8 @@ not release. `scripts/next-version.sh` shows what the next release would be.
 | `outis-bot` | Dev echo bot; signs its own delegation, which a real client never does |
 | `outis-chain` | The Sonic contract over RPC: relay registry, credit, charges |
 | `contracts/` | The contract itself (Solidity, Foundry) |
+| `outis-web` | The engine for web pages, through wasm-bindgen |
+| `web/` | The PWA (Angular, `@microphi/store`), on `outis-web` |
 
 `cargo test --workspace` runs unit tests and in-process end-to-end tests: real
 relays and peers over loopback, covering direct delivery, offline → mailbox →
@@ -178,7 +202,7 @@ What's not there yet:
 
 ## Roadmap
 
-Expiry for inbox records, groups (MLS), a PWA built from the same core compiled to WebAssembly,
+Expiry for inbox records, groups (MLS),
 and the contract on Sonic mainnet with the public relay charging.
 
 The design argument, decisions and their reasons are in [BRIEF.md](BRIEF.md).

@@ -1,3 +1,6 @@
 [env]
 OPENTUI_LIB_DIR = { value = "vendor/opentui-native", relative = true }
 OPENTUI_LIB_HINT = "run scripts/fetch-opentui.sh"
+
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

@@ -34,6 +34,7 @@ use libp2p::swarm::{ConnectionId, NetworkBehaviour, SwarmEvent};
 use libp2p::{
     Multiaddr, PeerId, Swarm, SwarmBuilder, autonat, identify, noise, ping, relay, tcp, yamux,
 };
+use libp2p_webrtc::tokio as webrtc;
 use negentropy::Id;
 use outis_core::wire::{
     FEDERATION_PROTOCOL, FederationRequest, FederationResponse, PUSH_PROTOCOL, Push, PushAck,
@@ -115,7 +116,12 @@ pub async fn spawn(config: Config) -> Result<Relay> {
         .map(|chain| Billing::open(chain, &config.data_dir, billing_tx.clone()))
         .transpose()?;
 
-    let mut swarm = build_swarm(config.keypair).await?;
+    // WebRTC's DTLS goes through rustls, and the tree enables both of its
+    // crypto backends, so it cannot pick one by itself: the first WebRTC
+    // handshake would panic.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let certificate = webrtc_certificate(&config.data_dir)?;
+    let mut swarm = build_swarm(config.keypair, certificate).await?;
     for addr in &config.listen {
         swarm.listen_on(addr.clone())?;
     }
@@ -153,11 +159,7 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     if let Some(billing) = &node.billing {
         // The registry lists where clients dial, without the id: the listing
         // carries it apart.
-        let listed = if config.external.is_empty() {
-            addrs.iter().map(|a| without_p2p(a.clone())).collect()
-        } else {
-            config.external.clone()
-        };
+        let listed = node.swarm.external_addresses().map(|a| without_p2p(a.clone())).collect();
         billing.announce(peer_id, listed);
     }
 
@@ -247,6 +249,27 @@ impl Node {
         // with no addresses in them, which clients reject outright.
         if self.announce_listen_addrs {
             self.swarm.add_external_address(address);
+        } else if address.iter().any(|p| p == Protocol::WebRTCDirect) {
+            // The operator gives the public IP but cannot know the
+            // certificate hash: the WebRTC address is built here, on each
+            // public IP announced.
+            let mut ips: Vec<Protocol> = Vec::new();
+            for ip in self
+                .swarm
+                .external_addresses()
+                .filter_map(|a| a.iter().find(|p| matches!(p, Protocol::Ip4(_) | Protocol::Ip6(_))))
+                .map(|p| p.acquire())
+            {
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+            for ip in ips {
+                let public: Multiaddr = std::iter::once(ip)
+                    .chain(address.iter().skip_while(|p| !matches!(p, Protocol::Udp(_))))
+                    .collect();
+                self.swarm.add_external_address(public);
+            }
         }
     }
 
@@ -705,6 +728,22 @@ fn refuse(
         swarm.behaviour_mut().rpc.send_response(channel, RelayResponse::Error(error.to_string()));
 }
 
+/// The certificate behind `/webrtc-direct`, kept in the data dir: its hash
+/// is part of every WebRTC address the relay hands out, so it must outlive
+/// restarts.
+fn webrtc_certificate(data_dir: &std::path::Path) -> Result<webrtc::Certificate> {
+    let path = data_dir.join("webrtc.pem");
+    match std::fs::read_to_string(&path) {
+        Ok(pem) => Ok(webrtc::Certificate::from_pem(&pem)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let certificate = webrtc::Certificate::generate(&mut rand::rng())?;
+            std::fs::write(&path, certificate.serialize_pem())?;
+            Ok(certificate)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn without_p2p(mut addr: Multiaddr) -> Multiaddr {
     if let Some(Protocol::P2p(_)) = addr.iter().last() {
         addr.pop();
@@ -733,11 +772,17 @@ fn on_relay_event(event: relay::Event) {
 
 /// TCP, QUIC and WebSocket. WebSocket is what an HTTP reverse proxy (the
 /// local stack's Traefik) can route by host, and what browsers can dial.
-async fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
+async fn build_swarm(
+    keypair: Keypair,
+    certificate: webrtc::Certificate,
+) -> Result<Swarm<Behaviour>> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(tcp::Config::default(), noise::Config::new, yamux::Config::default)?
         .with_quic()
+        // What browsers dial: no domain or CA, the certificate's hash rides in
+        // the address.
+        .with_other_transport(|keypair| webrtc::Transport::new(keypair.clone(), certificate))?
         .with_dns()?
         .with_websocket(noise::Config::new, yamux::Config::default)
         .await?
