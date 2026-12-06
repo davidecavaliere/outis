@@ -816,3 +816,50 @@ async fn a_relay_offers_browsers_a_webrtc_address_that_survives_a_restart() {
     let relay = relay_on(dir.path(), keypair, "/ip4/127.0.0.1/udp/0/webrtc-direct").await;
     assert_eq!(certhash(&webrtc(&relay)), before, "same certificate after a restart");
 }
+
+#[tokio::test]
+async fn a_relay_lists_its_webrtc_address_on_its_public_ip() {
+    use alloy::node_bindings::Anvil;
+    use alloy::primitives::U256;
+    use libp2p::multiaddr::Protocol;
+    use outis_chain::Chain;
+
+    let anvil = Anvil::new().try_spawn().expect("anvil (foundry) on PATH");
+    let rpc = anvil.endpoint();
+    let key = |i: usize| PrivateKeySigner::from(anvil.keys()[i].clone());
+    let contract = Chain::deploy(&rpc, key(0)).await.unwrap().address();
+    let reader = Chain::read(&rpc, contract).unwrap();
+
+    // As in production: listeners on every interface, the public IP given.
+    let dir = tempfile::tempdir().unwrap();
+    let relay = outis_relay::spawn(outis_relay::Config {
+        keypair: Keypair::generate_ed25519(),
+        listen: vec![
+            "/ip4/0.0.0.0/tcp/0".parse().unwrap(),
+            "/ip4/0.0.0.0/udp/0/webrtc-direct".parse().unwrap(),
+        ],
+        external: vec!["/ip4/203.0.113.7/tcp/4001".parse().unwrap()],
+        data_dir: dir.path().to_owned(),
+        peers: Vec::new(),
+        chain: Some(outis_relay::ChainConfig {
+            rpc,
+            contract,
+            key: key(1),
+            price: U256::ZERO,
+            charge_every: Duration::from_secs(600),
+        }),
+    })
+    .await
+    .unwrap();
+
+    eventually("the WebRTC address in the registry", || async {
+        reader.relays().await.unwrap().iter().any(|l| {
+            l.peer_id == relay.peer_id()
+                && l.addrs.iter().any(|a| {
+                    a.to_string().starts_with("/ip4/203.0.113.7/udp/")
+                        && a.iter().any(|p| matches!(p, Protocol::Certhash(_)))
+                })
+        })
+    })
+    .await;
+}

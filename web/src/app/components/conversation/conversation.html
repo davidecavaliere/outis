@@ -59,7 +59,11 @@
 
 @switch (conn$ | async) {
   @case ('connecting') {
-    <div class="banner o-muted" role="status">◌ connecting to the relay — messages wait here until it answers</div>
+    @if (error$ | async; as error) {
+      <div class="banner warn" role="status">✗ {{ error }}</div>
+    } @else {
+      <div class="banner o-muted" role="status">◌ connecting to the relay — messages wait here until it answers</div>
+    }
   }
   @case ('reconnecting') {
     <div class="banner warn" role="status">

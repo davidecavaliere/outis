@@ -122,8 +122,9 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let certificate = webrtc_certificate(&config.data_dir)?;
     let mut swarm = build_swarm(config.keypair, certificate).await?;
+    let mut pending = HashSet::new();
     for addr in &config.listen {
-        swarm.listen_on(addr.clone())?;
+        pending.insert(swarm.listen_on(addr.clone())?);
     }
     for addr in &config.external {
         swarm.add_external_address(addr.clone());
@@ -144,9 +145,12 @@ pub async fn spawn(config: Config) -> Result<Relay> {
         _billing_tx: billing_tx,
     };
     let mut addrs = Vec::new();
-    while addrs.len() < config.listen.len() {
+    // Until every listener has an address: one on 0.0.0.0 reports one per
+    // interface, and what the registry gets must include them all.
+    while !pending.is_empty() {
         match node.swarm.select_next_some().await {
-            SwarmEvent::NewListenAddr { address, .. } => {
+            SwarmEvent::NewListenAddr { listener_id, address } => {
+                pending.remove(&listener_id);
                 addrs.push(address.clone().with_p2p(peer_id).expect("own peer id"));
                 node.on_new_listen_addr(address);
             }
