@@ -41,6 +41,7 @@ export class Conversation {
   readonly lines$ = this.open$.pipe(map((c) => (c ? withDays(c.messages) : [])));
   readonly details$ = this.store.select((s) => s.details);
   readonly conn$ = this.store.select((s) => s.conn);
+  readonly error$ = this.store.select((s) => s.error);
   readonly me$ = this.store.select((s) => s.device?.address ?? '');
 
   constructor() {

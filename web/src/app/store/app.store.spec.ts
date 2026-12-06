@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { TestBed } from '@angular/core/testing';
-import { firstValueFrom, Observable, of, Subject } from 'rxjs';
+import { defer, firstValueFrom, Observable, of, Subject } from 'rxjs';
 import { filter } from 'rxjs/operators';
 import { Registry } from '../chain/registry';
 import { Engine } from '../engine/engine';
@@ -54,7 +54,9 @@ class MemoryHistory extends History {
   }
 }
 
-function setup(address: string | null = null) {
+const RELAY = '/ip4/1.2.3.4/udp/4003/webrtc-direct/certhash/uEiA/p2p/12D3KooWR';
+
+function setup(address: string | null = null, listings: string[][] = [[RELAY]]) {
   const engine = new FakeEngine();
   engine.address = address;
   const history = new MemoryHistory();
@@ -62,7 +64,8 @@ function setup(address: string | null = null) {
     providers: [
       { provide: Engine, useValue: engine },
       { provide: History, useValue: history },
-      { provide: Registry, useValue: { relays: () => of(['/ip4/1.2.3.4/udp/4003/webrtc-direct/certhash/uEiA/p2p/12D3KooWR']) } },
+      // Each read of the registry gets the next listing (the last one sticks).
+      { provide: Registry, useValue: { relays: () => defer(() => of(listings.length > 1 ? listings.shift()! : listings[0])) } },
       { provide: Wallet, useValue: { signFor: (m: (a: string) => string) => of({ account: ME, signature: m(ME) && '0xgood' }) } },
     ],
   });
@@ -139,5 +142,28 @@ describe('AppStore', () => {
     const { store, state } = setup(ME);
     store.dispatch('addContact', { address: 'nope', nickname: null });
     expect((await state((s) => !!s.notice)).notice?.text).toBe('not a wallet address');
+  });
+});
+
+describe('AppStore with no relay yet', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('says so, keeps asking the registry, and connects once a relay shows up', async () => {
+    vi.useFakeTimers();
+    const { engine, store, state } = setup(ME, [[], [], [RELAY]]);
+    store.dispatch('boot', 'test');
+    await vi.advanceTimersByTimeAsync(0);
+    store.dispatch('startEngine', []);
+    await vi.advanceTimersByTimeAsync(0);
+    const waiting = await state((s) => !!s.error);
+    expect(waiting.error).toMatch(/no relay a browser can dial; trying again/);
+    expect(engine.started).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(5_000 + 10_000);
+    await state((s) => s.relays.length === 1);
+    expect(engine.started).toEqual([RELAY]);
+    engine.events.next({ type: 'reachable' });
+    const online = await state((s) => s.conn === 'online');
+    expect(online.error).toBeNull();
   });
 });

@@ -59,7 +59,7 @@ function append(state: AppState, address: string, message: Message): AppState {
 export function applyEvent(state: AppState, event: EngineEvent): AppState {
   switch (event.type) {
     case 'reachable':
-      return { ...state, conn: 'online' };
+      return { ...state, conn: 'online', error: null };
     case 'offline':
       return { ...state, conn: 'reconnecting' };
     case 'received':

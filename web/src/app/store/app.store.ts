@@ -12,7 +12,7 @@ import {
   skip,
   switchMap,
   tap,
-  throwError,
+  retry,
   timer,
 } from 'rxjs';
 import { Registry } from '../chain/registry';
@@ -25,6 +25,9 @@ import { applyEvent, key, unseen, withConversation } from './model';
 import { AppState, Contact, initialState, Notice, Prompt } from './state';
 
 const now = () => Math.floor(Date.now() / 1000);
+/** Registry retries: 5 s, 10 s, … up to 30 s apart. */
+export const RETRY_STEP_MS = 5_000;
+export const RETRY_MAX_MS = 30_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 @Injectable({ providedIn: 'root' })
@@ -130,18 +133,29 @@ export class AppStore extends Store<AppState, AppActions> implements makeStore<A
 
   @Effect()
   startEngine(relays: string[]): Observable<string[]> {
-    const relays$ = relays.length ? of(relays) : this.registry.relays();
+    // No relay a browser can dial yet (one being deployed, the RPC down):
+    // say so, and ask again, every 5 s at first, then every 30 s.
+    const relays$ = (relays.length ? of(relays) : this.registry.relays()).pipe(
+      map((found) => {
+        if (!found.length) throw new Error('the registry lists no relay a browser can dial');
+        return found;
+      }),
+      retry({
+        delay: (error: unknown, attempt: number) => {
+          this.dispatch('fail', `cannot reach the network: ${message(error)}; trying again`);
+          return timer(Math.min(RETRY_MAX_MS, RETRY_STEP_MS * attempt));
+        },
+      }),
+    );
     return relays$.pipe(
       switchMap((found) =>
-        found.length
-          ? concat(
-              of(found),
-              this.engine.start(found).pipe(
-                tap((event: EngineEvent) => this.dispatch('engineEvent', event)),
-                ignoreElements(),
-              ),
-            )
-          : throwError(() => new Error('the registry lists no relay a browser can dial')),
+        concat(
+          of(found),
+          this.engine.start(found).pipe(
+            tap((event: EngineEvent) => this.dispatch('engineEvent', event)),
+            ignoreElements(),
+          ),
+        ),
       ),
       catchError((error: unknown) => {
         this.dispatch('fail', `cannot reach the network: ${message(error)}`);
