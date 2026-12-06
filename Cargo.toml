@@ -25,6 +25,7 @@ libp2p = { version = "0.57", features = [
   "ping",
   "relay",
   "dcutr",
+  "upnp",
   "autonat",
   "request-response",
   "json",
