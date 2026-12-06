@@ -288,7 +288,47 @@ on microgamma's existing transport.
   (anvil key #0, dev only — the bot signs its own delegation, which a real
   client never does). Verified: host peer → Traefik → relay → Bob → echo back.
 
+### Economy — 2026-12-05
+
+- Relays have to earn enough to cover running costs, and users pay for that
+  one way or another. Today no money moves: users pay nothing, relays carry
+  every cost.
+- **The sender pays**, the way crypto does it: writing costs, reading is
+  free. Leaving mail in a mailbox is paid by whoever leaves it.
+- **Mailboxes can't keep mail forever.** Pending mail has to expire at some
+  point (holding a message for ten years makes no sense), and that window is
+  what the sender has already paid for. For now relays keep mail until it is
+  drained. Expiry comes later.
+- **Chain: Sonic.** One contract registers relays and their connection details
+  and holds senders' prepaid credit; relays check it before storing mail.
+  Clients read it over Sonic's RPC (alloy), paging the relay list with free
+  view calls.
+- **Mail stays on the sender's relay** (2026-12-06). A client sends only
+  through its own relay, which keeps the mail. No relay-to-relay delivery,
+  no termination fee, no contract split: the sender pays its own relay.
+  Recipients see more relays, so more relays see their IP; a VPN covers that.
+- **Nothing about messages goes on chain.** The chain can't delete, and mail
+  must be ephemeral; the chain holds only the relay registry and credit.
+- **Delivery on presence.** A relay
+  holding mail for a device watches the gossiped inbox records; when the
+  device publishes a fresh record (it came online at relay Z), the holding
+  relay dials it through Z's circuit and pushes the mail, deleting it on ack.
+- **Assumption: people are mostly online**, so direct delivery is the norm
+  and paid mailbox mail the exception.
+- **Zero credit still receives.** Publishing a record, being pushed mail and
+  fetching are free; direct sends are free. Credit is only spent leaving mail
+  on your own relay for someone offline.
+
 ### Still open
+
+- Optional Tor transport (`--tor`) in `outis-peer` and `outis-relay`, with
+  relays reachable as `.onion`. To analyse: arti's libp2p transport is
+  experimental, and over Tor there is no QUIC and no hole punching, so it is
+  always relayed, with higher latency.
+- Presence flooding tells every relay when a device comes online. Accepted
+  for now as a weakness; no fix in sight yet.
+- Mailbox expiry: how long the paid window lasts, and the relay deleting what
+  is past it.
 
 - Inbox records never expire.
 - Relay transport puts DNS-over-TCP before WebSocket, so a relay cannot dial
