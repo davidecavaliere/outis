@@ -7,7 +7,6 @@
 //! from it.
 
 use alloy::network::EthereumWallet;
-use alloy::primitives::{Address, U256};
 use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use alloy::signers::local::PrivateKeySigner;
 use alloy::sol;
@@ -22,6 +21,12 @@ sol!(
 );
 
 pub use Outis::OutisInstance;
+pub use alloy::primitives::{Address, U256};
+
+/// Sonic mainnet.
+pub const SONIC_RPC: &str = "https://rpc.soniclabs.com";
+/// Sonic testnet (Blaze).
+pub const SONIC_TESTNET_RPC: &str = "https://rpc.blaze.soniclabs.com";
 
 /// How many registry entries one view call reads.
 const PAGE: u64 = 100;
@@ -51,6 +56,13 @@ pub struct Listing {
     /// Wei per message left in a mailbox.
     pub price: U256,
     pub active: bool,
+}
+
+impl Listing {
+    /// The addresses to dial, each ending in the relay's id.
+    pub fn dial_addrs(&self) -> Vec<Multiaddr> {
+        self.addrs.iter().map(|a| a.clone().with_p2p(self.peer_id).unwrap_or_else(|a| a)).collect()
+    }
 }
 
 /// The contract at one address, read over RPC and, with a key, written to.
@@ -244,6 +256,7 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].peer_id, peer_id);
         assert_eq!(listed[0].addrs, addrs);
+        assert_eq!(listed[0].dial_addrs(), vec![addrs[0].clone().with_p2p(peer_id).unwrap()]);
 
         let operator = relay.account()?;
         let sender = alice.account()?;
