@@ -49,6 +49,21 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  # The Sonic contract: relay registry and sender credit.
+  Contracts:
+    name: contracts
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: forge fmt --check
+      - run: forge test
+
   # What the next release would be, so a PR shows its effect on the version
   # before it is merged. Never fails the PR.
   Next_Version:
