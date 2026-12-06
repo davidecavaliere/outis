@@ -40,17 +40,18 @@ struct Cli {
 
     /// A relay: reachable through it, mailbox on it. `/p2p/<id>` optional.
     /// Repeat for several; the first is preferred. OUTIS_RELAY takes a
-    /// comma-separated list. Without any, relays come from the registry when
-    /// --contract is set, else the public relay.
+    /// comma-separated list. Without any, relays come from the registry, and
+    /// the public relay when the registry has none.
     #[arg(long, env = "OUTIS_RELAY", value_delimiter = ',')]
     relay: Vec<Multiaddr>,
 
-    /// Sonic JSON-RPC endpoint for the relay registry.
-    #[arg(long, env = "OUTIS_CHAIN_RPC", default_value = outis_chain::SONIC_RPC)]
+    /// Sonic JSON-RPC endpoint for the relay registry. Testnet for now.
+    #[arg(long, env = "OUTIS_CHAIN_RPC", default_value = outis_chain::SONIC_TESTNET_RPC)]
     chain_rpc: String,
 
-    /// The Outis contract: relays are read from its registry.
-    #[arg(long, env = "OUTIS_CONTRACT")]
+    /// The Outis contract: relays are read from its registry. The testnet
+    /// deployment by default.
+    #[arg(long, env = "OUTIS_CONTRACT", default_value = outis_chain::TESTNET_CONTRACT)]
     contract: Option<outis_chain::Address>,
 }
 

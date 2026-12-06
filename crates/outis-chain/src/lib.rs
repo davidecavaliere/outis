@@ -25,8 +25,10 @@ pub use alloy::primitives::{Address, U256};
 
 /// Sonic mainnet.
 pub const SONIC_RPC: &str = "https://rpc.soniclabs.com";
-/// Sonic testnet (Blaze).
-pub const SONIC_TESTNET_RPC: &str = "https://rpc.blaze.soniclabs.com";
+/// Sonic testnet (chain 14601).
+pub const SONIC_TESTNET_RPC: &str = "https://rpc.testnet.soniclabs.com";
+/// The Outis contract on Sonic testnet.
+pub const TESTNET_CONTRACT: &str = "0xDef8fcc55e816997aDF30a0c2521C2E5876Ad342";
 
 /// How many registry entries one view call reads.
 const PAGE: u64 = 100;
