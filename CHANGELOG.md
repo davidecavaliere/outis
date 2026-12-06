@@ -3,6 +3,24 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.3.0](https://github.com/davidecavaliere/outis/compare/v0.2.0...v0.3.0) (2026-12-06)
+
+### 🚀 Features
+
+- **relay:** Keep mail on the sender's relay and push it on presence ([efb4796](https://github.com/davidecavaliere/outis/commit/efb479671f96932dc8586702ca717c554723d63f))
+
+**BREAKING:** relay protocol 0.3.0; deposits go to the sender's relay.
+- **tui:** Default to the public relay, OUTIS_RELAY to pick others ([a69aec5](https://github.com/davidecavaliere/outis/commit/a69aec523528cfe9e5d19bbf1b8bb9219a297ed7))
+
+### 📝 Documentation
+
+- **brief:** Economy and mail on the sender's relay ([59c4ba8](https://github.com/davidecavaliere/outis/commit/59c4ba8edcd7bab81a07931bd6f2f37a7bc1df1d))
+- **brief:** The Sonic contract comes after the first public relay ([08667b1](https://github.com/davidecavaliere/outis/commit/08667b1dca9043a1498e81de942815fca9ec675d))
+
+### 🤖 CI/CD
+
+- Deploy each release to the public relays ([ea22814](https://github.com/davidecavaliere/outis/commit/ea22814dc0b2e094f77cd0f50ce8c367be346a2c))
+
 ## [0.2.0](https://github.com/davidecavaliere/outis/compare/v0.1.0...v0.2.0) (2026-12-06)
 
 ### 🚀 Features
