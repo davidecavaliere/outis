@@ -160,8 +160,10 @@ jobs:
   # The PWA, on GitHub Pages at /outis/: the release's engine compiled to
   # WebAssembly and the Angular build, both from the tag.
   Web:
-    needs: Version
-    if: needs.Version.outputs.tag != ''
+    # After the relays: a page that ships first would find none it can dial.
+    # Deploy is skipped where there are no relays to deploy to; that is fine.
+    needs: [Version, Deploy]
+    if: ${{ !cancelled() && needs.Version.outputs.tag != '' && needs.Deploy.result != 'failure' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write
