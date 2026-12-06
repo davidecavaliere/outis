@@ -3,6 +3,12 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.5.1](https://github.com/davidecavaliere/outis/compare/v0.5.0...v0.5.1) (2026-12-06)
+
+### 🐛 Fixes
+
+- Browsers find the public relay (#7) ([2af98c4](https://github.com/davidecavaliere/outis/commit/2af98c4b4f2c2daa07e0f98c3d670a4fabf365f7))
+
 ## [0.5.0](https://github.com/davidecavaliere/outis/compare/v0.4.0...v0.5.0) (2026-12-06)
 
 ### 🚀 Features
