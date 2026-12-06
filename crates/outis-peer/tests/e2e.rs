@@ -790,3 +790,29 @@ async fn a_paid_relay_takes_mail_only_from_senders_with_credit_and_charges_for_i
     let mail = received(&events);
     assert_eq!(mail.len(), 1, "expected the paid message only, got {events:?}");
 }
+
+#[tokio::test]
+async fn a_relay_offers_browsers_a_webrtc_address_that_survives_a_restart() {
+    use libp2p::multiaddr::Protocol;
+
+    let dir = tempfile::tempdir().unwrap();
+    let keypair = Keypair::generate_ed25519();
+    let webrtc = |relay: &Relay| -> Multiaddr {
+        relay
+            .addrs()
+            .iter()
+            .find(|a| a.iter().any(|p| matches!(p, Protocol::Certhash(_))))
+            .cloned()
+            .unwrap_or_else(|| panic!("no webrtc-direct address in {:?}", relay.addrs()))
+    };
+    let certhash = |addr: &Multiaddr| {
+        addr.iter().find(|p| matches!(p, Protocol::Certhash(_))).map(|p| p.acquire()).unwrap()
+    };
+
+    let relay = relay_on(dir.path(), keypair.clone(), "/ip4/127.0.0.1/udp/0/webrtc-direct").await;
+    let before = certhash(&webrtc(&relay));
+    relay.shutdown();
+
+    let relay = relay_on(dir.path(), keypair, "/ip4/127.0.0.1/udp/0/webrtc-direct").await;
+    assert_eq!(certhash(&webrtc(&relay)), before, "same certificate after a restart");
+}

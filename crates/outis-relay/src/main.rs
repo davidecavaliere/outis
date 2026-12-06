@@ -13,7 +13,7 @@ use tracing::info;
 #[command(about = "Outis relay node")]
 struct Args {
     /// Addresses to listen on.
-    #[arg(long, default_values = ["/ip4/0.0.0.0/tcp/4001", "/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4002/ws"])]
+    #[arg(long, default_values = ["/ip4/0.0.0.0/tcp/4001", "/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4002/ws", "/ip4/0.0.0.0/udp/4003/webrtc-direct"])]
     listen: Vec<Multiaddr>,
 
     /// Publicly reachable addresses to announce. Without any, every concrete

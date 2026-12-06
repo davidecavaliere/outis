@@ -12,6 +12,7 @@ license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 outis-core = { path = "crates/outis-core" }
+libp2p-webrtc = { version = "0.10.0-alpha", features = ["tokio", "pem"] }
 libp2p = { version = "0.57", features = [
   "tokio",
   "tcp",
