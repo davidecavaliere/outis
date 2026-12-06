@@ -137,14 +137,26 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     Ok(Relay { peer_id, addrs, task })
 }
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    ping: ping::Behaviour,
-    identify: identify::Behaviour,
-    autonat: autonat::v2::server::Behaviour,
-    relay: relay::Behaviour,
-    rpc: request_response::json::Behaviour<RelayRequest, RelayResponse>,
-    federation: request_response::json::Behaviour<FederationRequest, FederationResponse>,
+use behaviour::{Behaviour, BehaviourEvent};
+
+mod behaviour {
+    // The derive matches on the events of behaviours that never emit any
+    // (`Infallible`), which newer rustc reports as unreachable code. Only a
+    // module-level allow reaches the code it generates.
+    #![allow(unreachable_code)]
+
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct Behaviour {
+        pub(super) ping: ping::Behaviour,
+        pub(super) identify: identify::Behaviour,
+        pub(super) autonat: autonat::v2::server::Behaviour,
+        pub(super) relay: relay::Behaviour,
+        pub(super) rpc: request_response::json::Behaviour<RelayRequest, RelayResponse>,
+        pub(super) federation:
+            request_response::json::Behaviour<FederationRequest, FederationResponse>,
+    }
 }
 
 struct Node {

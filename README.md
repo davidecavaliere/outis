@@ -60,7 +60,10 @@ never touch one.
 
 ## Try it
 
-You need Rust 1.88+.
+Every [release](https://github.com/davidecavaliere/outis/releases) carries
+`outis` (the TUI), `outis-relay` and `outis-peer` for Linux x64, Linux arm64
+and macOS arm64, each a single binary. To build from source you need Rust
+1.88+.
 
 ```sh
 scripts/fetch-opentui.sh          # the TUI's native renderer (prebuilt, from the OpenTUI release)
@@ -84,6 +87,17 @@ Traefik at
 `relay2.<worktree>.outis.localhost:8104`, and **Bob**, an echo bot at
 `0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266`. The TUI's default relay is the first;
 `--relay` (repeatable) picks others.
+
+## Releases
+
+Commits follow [Conventional Commits](https://conventionalcommits.org). Pull
+requests to `master` must pass `cargo fmt`, `clippy` and the test suite; the
+checks also preview the version the merge would release. A merge carrying a
+`feat`, `fix`, `perf` or breaking change releases: the workspace version is
+bumped (pre-1.0, a feature or breaking change bumps the minor), `CHANGELOG.md`
+is written by [git-cliff](https://git-cliff.org), the commit is tagged, and a
+GitHub release gets the notes and the binaries. Docs, tests and CI alone do
+not release. `scripts/next-version.sh` shows what the next release would be.
 
 ## Layout
 

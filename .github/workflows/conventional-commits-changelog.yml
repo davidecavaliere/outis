@@ -1,0 +1,104 @@
+name: PR Conventional Changelog Summary
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+# A newer push makes the comment this run would write stale.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changelog-summary:
+    # Pure API work: no checkout, no toolchain.
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+
+    steps:
+      # Commits come from the API rather than a full-history clone, and stay
+      # in JS values throughout: interpolating subjects into the script with
+      # ${{ }} broke on any backtick or ${ in a commit message.
+      - name: Comment on PR with changelog
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+              per_page: 100,
+            });
+            const rawCommits = commits.map(c => c.commit.message.split('\n')[0]);
+
+            const emojiMap = {
+              feat: '🚀 Features',
+              fix: '🐛 Fixes',
+              docs: '📝 Documentation',
+              style: '💄 Styling',
+              refactor: '♻️ Refactoring',
+              test: '✅ Tests',
+              chore: '🔧 Chores',
+              perf: '⚡ Performance',
+              build: '🏗️ Build System',
+              ci: '🤖 CI/CD',
+            };
+
+            const changelog = {};
+
+            for (const msg of rawCommits) {
+              const match = msg.match(/^(\w+)(\(([^)]+)\))?!?:\s(.+)/);
+              if (!match) continue;
+
+              const [_, type, , scope, description] = match;
+              const label = emojiMap[type] || `🔹 ${type}`;
+
+              if (!changelog[label]) changelog[label] = [];
+              changelog[label].push(scope ? `**${scope}**: ${description}` : description);
+            }
+
+            // Always under the header, so the no-commits case is found and
+            // updated on the next push instead of piling up new comments.
+            let body = '### 🧾 PR Changelog\n';
+            if (Object.keys(changelog).length === 0) {
+              body += '\n❌ No valid conventional commits found in this PR.\n';
+            } else {
+              for (const label of Object.keys(changelog)) {
+                body += `\n#### ${label}\n`;
+                for (const entry of changelog[label]) {
+                  body += `- ${entry}\n`;
+                }
+              }
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+
+            const existing = comments.find(c =>
+              c.user.login === 'github-actions[bot]' &&
+              c.body.startsWith('### 🧾 PR Changelog')
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body
+              });
+            }

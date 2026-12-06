@@ -1,0 +1,132 @@
+name: Version Build Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Queue, never cancel: a release killed mid-publish leaves a tag with half its
+# binaries. GitHub keeps one pending run per group, so a burst of merges
+# releases once for the lot, and two runs cannot race to the same tag.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # Checks, then — when the merged commits hold a feat, fix, perf or breaking
+  # change — bumps the workspace version, writes CHANGELOG.md, commits
+  # `chore(release): vX.Y.Z`, tags it and opens the GitHub release.
+  Version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the release commit and tag, create the release
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      # GH_TOKEN, not the workflow token: master's ruleset requires PRs and
+      # passing checks, and on a personal repository only the owner can
+      # bypass it — Actions' own token cannot be made a bypass actor. The
+      # release commit and tag are pushed as the owner.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Fetch OpenTUI native library
+        run: scripts/fetch-opentui.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # The same checks the PR ran: a direct push or a workflow_dispatch would
+      # otherwise release untested code.
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+
+      - id: next
+        name: Next version
+        run: echo "tag=$(scripts/next-version.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Bump, changelog, tag
+        if: steps.next.outputs.tag != ''
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+
+          # [workspace.package] holds the one `version =` line in Cargo.toml.
+          sed -i "0,/^version = \".*\"/s//version = \"${TAG#v}\"/" Cargo.toml
+          cargo update --workspace
+          git cliff --tag "$TAG" -o CHANGELOG.md
+
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git commit -m "chore(release): $TAG"
+          git tag -a "$TAG" -m "$TAG"
+          # Both or neither: a tag without its commit on master, or the reverse,
+          # would make the next run compute the wrong version.
+          git push --atomic origin HEAD:master "$TAG"
+
+      - name: GitHub release
+        if: steps.next.outputs.tag != ''
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git cliff --latest --strip all > notes.md
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag
+
+  # The binaries of the release, one archive per platform, attached to it.
+  # Built natively on each platform's runner: the TUI links OpenTUI's prebuilt
+  # native library, which ships per platform.
+  Build:
+    needs: Version
+    if: needs.Version.outputs.tag != ''
+    permissions:
+      contents: write # upload release assets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-latest, platform: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ needs.Version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.Version.outputs.tag }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Fetch OpenTUI native library
+        run: scripts/fetch-opentui.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build
+        run: cargo build --release --locked -p outis-tui -p outis-relay -p outis-peer
+
+      - name: Package
+        run: |
+          name="outis-$TAG-${{ matrix.platform }}"
+          mkdir "$name"
+          cp target/release/outis target/release/outis-relay target/release/outis-peer \
+            README.md LICENSE "$name/"
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" outis-"$TAG"-${{ matrix.platform }}.tar.gz* --clobber

@@ -1,0 +1,5 @@
+# One toolchain for everyone: CI reads this too, so a new stable release
+# (with new lints) arrives as a deliberate bump, not as a red PR.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
