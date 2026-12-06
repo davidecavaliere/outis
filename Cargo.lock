@@ -4489,12 +4489,14 @@ dependencies = [
 name = "outis-peer"
 version = "0.3.0"
 dependencies = [
+ "alloy",
  "alloy-signer",
  "alloy-signer-local",
  "anyhow",
  "clap",
  "futures",
  "libp2p",
+ "outis-chain",
  "outis-core",
  "outis-relay",
  "serde",
@@ -4509,6 +4511,7 @@ dependencies = [
 name = "outis-relay"
 version = "0.3.0"
 dependencies = [
+ "alloy",
  "alloy-signer",
  "alloy-signer-local",
  "anyhow",
@@ -4516,6 +4519,7 @@ dependencies = [
  "futures",
  "libp2p",
  "negentropy",
+ "outis-chain",
  "outis-core",
  "serde_json",
  "sha2 0.10.9",
