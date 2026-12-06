@@ -3,6 +3,12 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.5.0](https://github.com/davidecavaliere/outis/compare/v0.4.0...v0.5.0) (2026-12-06)
+
+### 🚀 Features
+
+- **web:** The Outis PWA, with the engine in WebAssembly (#6) ([d97446b](https://github.com/davidecavaliere/outis/commit/d97446baf0f6238f3fe5884abb0cad5d7dc4aaca))
+
 ## [0.4.0](https://github.com/davidecavaliere/outis/compare/v0.3.0...v0.4.0) (2026-12-06)
 
 ### 🚀 Features
