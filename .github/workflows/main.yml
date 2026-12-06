@@ -130,3 +130,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" outis-"$TAG"-${{ matrix.platform }}.tar.gz* --clobber
+
+  # Puts the release on the public relays. The deploy key's only power on a
+  # host is deploy/outis-deploy, its forced command: CI sends the tag, the host
+  # fetches that release from GitHub and checks its sha256 itself.
+  # DEPLOY_HOSTS is a repository variable, space-separated user@host.
+  Deploy:
+    needs: [Version, Build]
+    if: needs.Version.outputs.tag != '' && vars.DEPLOY_HOSTS != ''
+    runs-on: ubuntu-latest
+    environment: relays
+    steps:
+      - name: Deploy
+        env:
+          TAG: ${{ needs.Version.outputs.tag }}
+          HOSTS: ${{ vars.DEPLOY_HOSTS }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          for host in $HOSTS; do
+            ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$host" "$TAG"
+          done

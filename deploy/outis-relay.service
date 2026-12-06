@@ -1,0 +1,20 @@
+# /etc/systemd/system/outis-relay.service
+# Host-specific flags live in /etc/default/outis-relay, e.g.
+#   RELAY_ARGS=--external /ip4/<public-ip>/tcp/4001 --external /ip4/<public-ip>/udp/4001/quic-v1 --external /ip4/<public-ip>/tcp/4002/ws
+[Unit]
+Description=Outis relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=outis
+WorkingDirectory=/var/lib/outis
+EnvironmentFile=/etc/default/outis-relay
+ExecStart=/usr/local/bin/outis-relay --key-file /var/lib/outis/relay.key --data-dir /var/lib/outis/data $RELAY_ARGS
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=5
+MemoryMax=400M
+
+[Install]
+WantedBy=multi-user.target
