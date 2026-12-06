@@ -38,6 +38,7 @@ clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+alloy = "1"
 alloy-primitives = { version = "1", features = ["k256", "serde"] }
 alloy-signer = "1"
 alloy-signer-local = "1"
