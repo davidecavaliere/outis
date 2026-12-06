@@ -23,35 +23,36 @@
 //! Frontends (the CLI today, the TUI and PWA later) drive it through
 //! [`Handle`]: commands in, [`Event`]s out.
 
+#[cfg(not(target_arch = "wasm32"))]
 mod loopback;
+mod rt;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use futures::StreamExt;
-use libp2p::core::muxing::StreamMuxerBox;
-use libp2p::core::upgrade;
+use futures::future::AbortHandle;
+#[cfg(not(target_arch = "wasm32"))]
+use libp2p::core::{muxing::StreamMuxerBox, upgrade};
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
 use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{ConnectionId, NetworkBehaviour, SwarmEvent};
-use libp2p::{
-    Multiaddr, PeerId, Swarm, SwarmBuilder, Transport, dcutr, dns, identify, noise, ping, relay,
-    tcp, websocket, yamux,
-};
+use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder, dcutr, identify, noise, ping, relay, yamux};
+#[cfg(not(target_arch = "wasm32"))]
+use libp2p::{Transport, dns, tcp, websocket};
 use outis_core::wire::{
     Body, DIRECT_PROTOCOL, Direct, DirectAck, Letter, Mail, PUSH_PROTOCOL, Push, PushAck,
     RELAY_PROTOCOL, RelayRequest, RelayResponse,
 };
-use outis_core::{Address, Delegation, Envelope, InboxRecord, Ratchet, StaticSecret};
+use outis_core::{Address, Delegation, Envelope, InboxRecord, Ratchet, RatchetStore, StaticSecret};
+use rt::Instant;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
 use tracing::{info, warn};
 
+#[cfg(not(target_arch = "wasm32"))]
 use loopback::Loopback;
 
 /// Wait before redialling a relay that dropped or refused us.
@@ -63,7 +64,7 @@ pub struct Config {
     pub delegation: Delegation,
     /// Where the ratchet keeps its sessions. Lost, every conversation starts
     /// over and mail already on its way cannot be read.
-    pub ratchet: PathBuf,
+    pub ratchet: Box<dyn RatchetStore>,
     /// The relays this device is reachable through and keeps a mailbox on,
     /// in order of preference. One is enough to be online; more keep it
     /// reachable when one goes down.
@@ -98,7 +99,7 @@ impl Config {
         keypair: Keypair,
         secret: StaticSecret,
         delegation: Delegation,
-        ratchet: impl Into<PathBuf>,
+        ratchet: impl Into<Box<dyn RatchetStore>>,
         relays: impl IntoIterator<Item = impl Into<RelayConfig>>,
     ) -> Self {
         Self {
@@ -107,10 +108,15 @@ impl Config {
             delegation,
             ratchet: ratchet.into(),
             relays: relays.into_iter().map(Into::into).collect(),
-            listen: vec![
-                "/ip4/0.0.0.0/udp/0/quic-v1".parse().expect("valid multiaddr"),
-                "/ip4/0.0.0.0/tcp/0".parse().expect("valid multiaddr"),
-            ],
+            // A browser listens on nothing: it is reached through its relays.
+            listen: if cfg!(target_arch = "wasm32") {
+                Vec::new()
+            } else {
+                vec![
+                    "/ip4/0.0.0.0/udp/0/quic-v1".parse().expect("valid multiaddr"),
+                    "/ip4/0.0.0.0/tcp/0".parse().expect("valid multiaddr"),
+                ]
+            },
             mailbox_poll: Duration::from_secs(30),
         }
     }
@@ -260,7 +266,7 @@ impl Outbound {
 #[derive(Clone)]
 pub struct Sender {
     commands: mpsc::UnboundedSender<Outbound>,
-    task: std::sync::Arc<JoinHandle<()>>,
+    task: AbortHandle,
 }
 
 impl Sender {
@@ -294,8 +300,7 @@ pub fn spawn(config: Config) -> Result<Handle> {
         "delegation names another encryption key: delegate this device again"
     );
     ensure!(!config.relays.is_empty(), "no relay configured");
-    let ratchet = Ratchet::load(&config.ratchet, &config.secret)
-        .with_context(|| format!("ratchet state at {}", config.ratchet.display()))?;
+    let ratchet = Ratchet::load_from(config.ratchet, &config.secret).context("ratchet state")?;
 
     let mut swarm = build_swarm(config.keypair.clone())?;
     for addr in &config.listen {
@@ -323,17 +328,13 @@ pub fn spawn(config: Config) -> Result<Handle> {
     for index in 0..peer.links.len() {
         peer.dial(index);
     }
-    let task = tokio::spawn(peer.event_loop(commands, config.mailbox_poll));
-    Ok(Handle {
-        peer_id: me,
-        sender: Sender { commands: commands_tx, task: std::sync::Arc::new(task) },
-        events: events_rx,
-    })
+    let task = rt::spawn(peer.event_loop(commands, config.mailbox_poll));
+    Ok(Handle { peer_id: me, sender: Sender { commands: commands_tx, task }, events: events_rx })
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
 }
@@ -474,14 +475,14 @@ impl Peer {
         mailbox_poll: Duration,
     ) {
         // First tick one period out: `on_reserved` already fetches once.
-        let mut poll = tokio::time::interval_at(Instant::now() + mailbox_poll, mailbox_poll);
+        let mut poll = rt::interval_at(Instant::now() + mailbox_poll, mailbox_poll);
         loop {
             let redial = self.links.iter().filter_map(|l| l.redial_at).min();
             tokio::select! {
                 event = self.swarm.select_next_some() => self.on_event(event),
                 Some(outbound) = commands.recv() => self.send(outbound),
                 _ = poll.tick() => self.fetch_all(),
-                _ = tokio::time::sleep_until(redial.unwrap_or_else(Instant::now)), if redial.is_some() => {
+                _ = rt::sleep_until(redial.unwrap_or_else(Instant::now)), if redial.is_some() => {
                     self.redial_due();
                 }
             }
@@ -1009,6 +1010,7 @@ impl Peer {
 
 /// QUIC, TCP and WebSocket, the last two over a resolver that knows
 /// `*.localhost` is loopback.
+#[cfg(not(target_arch = "wasm32"))]
 fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
     let tcp = || -> std::io::Result<_> {
         Ok(Loopback(dns::tokio::Transport::system(tcp::tokio::Transport::new(
@@ -1038,27 +1040,46 @@ fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
                 .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer))))
         })?
         .with_relay_client(noise::Config::new, yamux::Config::default)?
-        .with_behaviour(|keypair, relay_client| Behaviour {
-            relay_client,
-            dcutr: dcutr::Behaviour::new(keypair.public().to_peer_id()),
-            identify: identify::Behaviour::new(identify::Config::new(
-                "/outis/0.1.0".into(),
-                keypair.public(),
-            )),
-            ping: ping::Behaviour::default(),
-            direct: request_response::json::Behaviour::new(
-                [(DIRECT_PROTOCOL, ProtocolSupport::Full)],
-                request_response::Config::default(),
-            ),
-            rpc: request_response::json::Behaviour::new(
-                [(RELAY_PROTOCOL, ProtocolSupport::Outbound)],
-                request_response::Config::default(),
-            ),
-            push: request_response::json::Behaviour::new(
-                [(PUSH_PROTOCOL, ProtocolSupport::Inbound)],
-                request_response::Config::default(),
-            ),
-        })?
+        .with_behaviour(behaviour)?
         .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
         .build())
+}
+
+/// In a browser: WebRTC-direct to relays (no domain or certificate needed,
+/// the hash is in the address), and circuits through them to everyone else.
+#[cfg(target_arch = "wasm32")]
+fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
+    Ok(SwarmBuilder::with_existing_identity(keypair)
+        .with_wasm_bindgen()
+        .with_other_transport(|key| {
+            libp2p::webrtc_websys::Transport::new(libp2p::webrtc_websys::Config::new(key))
+        })?
+        .with_relay_client(noise::Config::new, yamux::Config::default)?
+        .with_behaviour(behaviour)?
+        .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
+        .build())
+}
+
+fn behaviour(keypair: &Keypair, relay_client: relay::client::Behaviour) -> Behaviour {
+    Behaviour {
+        relay_client,
+        dcutr: dcutr::Behaviour::new(keypair.public().to_peer_id()),
+        identify: identify::Behaviour::new(identify::Config::new(
+            "/outis/0.1.0".into(),
+            keypair.public(),
+        )),
+        ping: ping::Behaviour::default(),
+        direct: request_response::json::Behaviour::new(
+            [(DIRECT_PROTOCOL, ProtocolSupport::Full)],
+            request_response::Config::default(),
+        ),
+        rpc: request_response::json::Behaviour::new(
+            [(RELAY_PROTOCOL, ProtocolSupport::Outbound)],
+            request_response::Config::default(),
+        ),
+        push: request_response::json::Behaviour::new(
+            [(PUSH_PROTOCOL, ProtocolSupport::Inbound)],
+            request_response::Config::default(),
+        ),
+    }
 }

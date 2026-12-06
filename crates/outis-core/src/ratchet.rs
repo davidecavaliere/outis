@@ -119,6 +119,21 @@ pub trait RatchetStore: Send {
 #[cfg(unix)]
 pub struct FileStore(pub PathBuf);
 
+/// A path is a file store: `Config::new(…, profile.ratchet_path(), …)`.
+#[cfg(unix)]
+impl From<PathBuf> for Box<dyn RatchetStore> {
+    fn from(path: PathBuf) -> Self {
+        Box::new(FileStore(path))
+    }
+}
+
+#[cfg(unix)]
+impl From<&Path> for Box<dyn RatchetStore> {
+    fn from(path: &Path) -> Self {
+        Box::new(FileStore(path.to_owned()))
+    }
+}
+
 #[cfg(unix)]
 impl RatchetStore for FileStore {
     fn read(&self) -> Result<Option<String>> {
