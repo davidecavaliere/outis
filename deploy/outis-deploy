@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs a new relay image on this host. It is the forced command of the CI
 # deploy key, so the key can do nothing else: the tag comes in as
-# SSH_ORIGINAL_COMMAND and the image, `docker save | gzip`, on stdin.
+# SSH_ORIGINAL_COMMAND and the image, `docker save | gzip`, on stdin; `arch`
+# answers the machine's architecture, so CI knows which image to send.
 #
 # The host holds no GitHub or registry credential: CI, which can read the
 # private repository, builds the image from the release and streams it here.
@@ -12,6 +13,8 @@ set -eu
 
 tag=${SSH_ORIGINAL_COMMAND:-${1:-}}
 case "$tag" in
+  # CI asks first, to send the image built for this machine.
+  arch) uname -m; exit 0 ;;
   v[0-9]*.[0-9]*.[0-9]*) ;;
   *) echo "usage: outis-deploy vX.Y.Z < image.tar.gz" >&2; exit 2 ;;
 esac
