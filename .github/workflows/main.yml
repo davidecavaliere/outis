@@ -134,10 +134,11 @@ jobs:
         run: gh release upload "$TAG" outis-"$TAG"-${{ matrix.platform }}.tar.gz* --clobber
 
   # Puts the release on the public relays as a container. CI can read the
-  # private repository, so it fetches the release's linux-x64 binary, wraps
-  # it in deploy/relay.Dockerfile and streams the image to each host over
-  # SSH; the hosts hold no GitHub or registry credential. On a host the
-  # deploy key can only run deploy/outis-deploy: load the image, restart.
+  # private repository, so it fetches the release's Linux binaries (x64 and
+  # arm64), wraps each in deploy/relay.Dockerfile and streams each host the
+  # image for its architecture over SSH; the hosts hold no GitHub or registry
+  # credential. On a host the deploy key can only run deploy/outis-deploy:
+  # say its architecture, or load the image and restart.
   # DEPLOY_HOSTS is a repository variable, space-separated user@host.
   Deploy:
     needs: [Version, Build]
@@ -150,16 +151,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.Version.outputs.tag }}
-      - name: Image
+      # The arm64 image is built under QEMU: only its apt-get runs emulated.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Images
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          name="outis-$TAG-linux-x64"
-          gh release download "$TAG" --pattern "$name.tar.gz*"
-          sha256sum -c "$name.tar.gz.sha256"
-          tar xzf "$name.tar.gz"
-          docker build -f deploy/relay.Dockerfile -t "outis-relay:$TAG" "$name"
-          docker run --rm "outis-relay:$TAG" --help >/dev/null
+          for arch in x64 arm64; do
+            name="outis-$TAG-linux-$arch"
+            platform=linux/$([ "$arch" = x64 ] && echo amd64 || echo arm64)
+            gh release download "$TAG" --pattern "$name.tar.gz*"
+            sha256sum -c "$name.tar.gz.sha256"
+            tar xzf "$name.tar.gz"
+            docker build --platform "$platform" -f deploy/relay.Dockerfile -t "outis-relay:$TAG" "$name"
+            docker run --rm --platform "$platform" "outis-relay:$TAG" --help >/dev/null
+            docker save "outis-relay:$TAG" | gzip > "image-$arch.tar.gz"
+          done
       - name: Deploy
         env:
           HOSTS: ${{ vars.DEPLOY_HOSTS }}
@@ -169,10 +178,16 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          docker save "outis-relay:$TAG" | gzip > image.tar.gz
+          ssh() { command ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$@"; }
           for host in $HOSTS; do
-            ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$host" "$TAG" < image.tar.gz
+            case "$(ssh "$host" arch)" in
+              x86_64) arch=x64 ;;
+              aarch64) arch=arm64 ;;
+              *) echo "$host: unknown architecture" >&2; exit 1 ;;
+            esac
+            ssh "$host" "$TAG" < "image-$arch.tar.gz"
           done
+
 
   # The PWA on AWS: S3 behind CloudFront, the stack in infra/web.yml. CI
   # keeps the stack current, then uploads the release's build. After the
