@@ -1,0 +1,29 @@
+# The public relay, as it runs on a host: /opt/outis/compose.yaml, next to
+# /opt/outis/.env (see deploy/setup.sh). The deploy command loads a new image
+# and sets OUTIS_TAG; nothing else changes between releases.
+services:
+  relay:
+    image: outis-relay:${OUTIS_TAG:?set by outis-deploy}
+    # Host networking: the relay listens on fixed TCP and UDP ports (QUIC,
+    # WebRTC), and WebRTC must see the host's real addresses.
+    network_mode: host
+    restart: unless-stopped
+    user: "${OUTIS_UID:?}:${OUTIS_GID:?}"
+    volumes:
+      - /var/lib/outis:/data
+    environment:
+      OUTIS_CHAIN_RPC: ${OUTIS_CHAIN_RPC:-}
+      OUTIS_CONTRACT: ${OUTIS_CONTRACT:-}
+      OUTIS_PRICE: ${OUTIS_PRICE:-0}
+    command:
+      - --key-file=/data/relay.key
+      - --data-dir=/data/data
+      - --operator-key-file=/data/operator.key
+      - --external=/ip4/${PUBLIC_IP:?}/tcp/4001
+      - --external=/ip4/${PUBLIC_IP}/udp/4001/quic-v1
+      - --external=/ip4/${PUBLIC_IP}/tcp/4002/ws
+    mem_limit: 400m
+    logging:
+      driver: journald
+      options:
+        tag: outis-relay

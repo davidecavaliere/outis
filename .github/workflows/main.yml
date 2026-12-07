@@ -133,19 +133,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" outis-"$TAG"-${{ matrix.platform }}.tar.gz* --clobber
 
-  # Puts the release on the public relays. The deploy key's only power on a
-  # host is deploy/outis-deploy, its forced command: CI sends the tag, the host
-  # fetches that release from GitHub and checks its sha256 itself.
+  # Puts the release on the public relays as a container. CI can read the
+  # private repository, so it fetches the release's linux-x64 binary, wraps
+  # it in deploy/relay.Dockerfile and streams the image to each host over
+  # SSH; the hosts hold no GitHub or registry credential. On a host the
+  # deploy key can only run deploy/outis-deploy: load the image, restart.
   # DEPLOY_HOSTS is a repository variable, space-separated user@host.
   Deploy:
     needs: [Version, Build]
     if: needs.Version.outputs.tag != '' && vars.DEPLOY_HOSTS != ''
     runs-on: ubuntu-latest
     environment: relays
+    env:
+      TAG: ${{ needs.Version.outputs.tag }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.Version.outputs.tag }}
+      - name: Image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="outis-$TAG-linux-x64"
+          gh release download "$TAG" --pattern "$name.tar.gz*"
+          sha256sum -c "$name.tar.gz.sha256"
+          tar xzf "$name.tar.gz"
+          docker build -f deploy/relay.Dockerfile -t "outis-relay:$TAG" "$name"
+          docker run --rm "outis-relay:$TAG" --help >/dev/null
       - name: Deploy
         env:
-          TAG: ${{ needs.Version.outputs.tag }}
           HOSTS: ${{ vars.DEPLOY_HOSTS }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
@@ -153,24 +169,21 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          docker save "outis-relay:$TAG" | gzip > image.tar.gz
           for host in $HOSTS; do
-            ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$host" "$TAG"
+            ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$host" "$TAG" < image.tar.gz
           done
 
-  # The PWA, on GitHub Pages at /outis/: the release's engine compiled to
-  # WebAssembly and the Angular build, both from the tag.
+  # The PWA on AWS: S3 behind CloudFront, the stack in infra/web.yml. CI
+  # keeps the stack current, then uploads the release's build. After the
+  # relays, so a new page never ships before relays it can dial.
+  # Needs secrets AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (the
+  # outis-web-deploy IAM user, see infra/README.md) and variable AWS_REGION.
   Web:
-    # After the relays: a page that ships first would find none it can dial.
-    # Deploy is skipped where there are no relays to deploy to; that is fine.
     needs: [Version, Deploy]
-    if: ${{ !cancelled() && needs.Version.outputs.tag != '' && needs.Deploy.result != 'failure' }}
+    if: ${{ !cancelled() && needs.Version.outputs.tag != '' && needs.Deploy.result != 'failure' && vars.AWS_REGION != '' }}
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    environment: web
     steps:
       - uses: actions/checkout@v4
         with:
@@ -196,10 +209,17 @@ jobs:
         env:
           RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
       - name: Build
-        run: npx ng build --base-href /outis/
+        run: npx ng build
         working-directory: web
-      - uses: actions/upload-pages-artifact@v3
+      - uses: aws-actions/configure-aws-credentials@v4
         with:
-          path: web/dist/outis/browser
-      - id: deploy
-        uses: actions/deploy-pages@v4
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Stack
+        run: |
+          aws cloudformation deploy --stack-name outis-web --template-file infra/web.yml \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides DomainName="${{ vars.WEB_DOMAIN }}" CertificateArn="${{ vars.WEB_CERTIFICATE_ARN }}"
+      - name: Upload
+        run: scripts/publish-web.sh outis-web web/dist/outis/browser
