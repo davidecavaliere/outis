@@ -166,10 +166,18 @@ impl Chain {
         price: U256,
     ) -> Result<bool> {
         let operator = self.account()?;
-        let strings: Vec<String> = addrs.iter().map(ToString::to_string).collect();
+        // Sorted, and compared as a set: the order a relay learns its
+        // addresses in changes from one start to the next, and a reshuffle
+        // alone must not cost a transaction.
+        let strings = sorted(addrs);
         let peer = peer_id.to_bytes().into();
         match self.listing(operator).await? {
-            Some(l) if l.peer_id == peer_id && l.addrs == addrs && l.price == price && l.active => {
+            Some(l)
+                if l.peer_id == peer_id
+                    && sorted(&l.addrs) == strings
+                    && l.price == price
+                    && l.active =>
+            {
                 Ok(false)
             }
             Some(_) => {
@@ -222,6 +230,14 @@ impl Chain {
     }
 }
 
+/// Addresses as text, sorted and deduplicated.
+fn sorted(addrs: &[Multiaddr]) -> Vec<String> {
+    let mut strings: Vec<String> = addrs.iter().map(ToString::to_string).collect();
+    strings.sort();
+    strings.dedup();
+    strings
+}
+
 fn listing(operator: Address, r: Outis::Relay) -> Result<Listing> {
     Ok(Listing {
         operator,
@@ -249,16 +265,23 @@ mod tests {
         let reader = Chain::read(&rpc, deployed.address())?;
 
         let peer_id = Keypair::generate_ed25519().public().to_peer_id();
-        let addrs: Vec<Multiaddr> = vec!["/ip4/1.2.3.4/tcp/4001".parse()?];
+        let addrs: Vec<Multiaddr> =
+            vec!["/ip4/1.2.3.4/udp/4001/quic-v1".parse()?, "/ip4/1.2.3.4/tcp/4001".parse()?];
         let price = U256::from(1_000_000_000_000_000u64);
         assert!(relay.announce(peer_id, &addrs, price).await?);
         assert!(!relay.announce(peer_id, &addrs, price).await?, "unchanged listing sends nothing");
+        let reshuffled: Vec<Multiaddr> = addrs.iter().rev().cloned().collect();
+        assert!(
+            !relay.announce(peer_id, &reshuffled, price).await?,
+            "the same addresses in another order send nothing"
+        );
 
         let listed = reader.relays().await?;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].peer_id, peer_id);
-        assert_eq!(listed[0].addrs, addrs);
-        assert_eq!(listed[0].dial_addrs(), vec![addrs[0].clone().with_p2p(peer_id).unwrap()]);
+        // Stored sorted.
+        assert_eq!(listed[0].addrs, vec![addrs[1].clone(), addrs[0].clone()]);
+        assert_eq!(listed[0].dial_addrs()[0], addrs[1].clone().with_p2p(peer_id).unwrap());
 
         let operator = relay.account()?;
         let sender = alice.account()?;
