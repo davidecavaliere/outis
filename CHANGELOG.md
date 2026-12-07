@@ -3,6 +3,12 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.5.2](https://github.com/davidecavaliere/outis/compare/v0.5.1...v0.5.2) (2026-12-07)
+
+### 🐛 Fixes
+
+- **chain:** A reshuffled listing costs no transaction (#8) ([8ef99c2](https://github.com/davidecavaliere/outis/commit/8ef99c2f3e22ad4e1eda5238de59aaff69f7ca83))
+
 ## [0.5.1](https://github.com/davidecavaliere/outis/compare/v0.5.0...v0.5.1) (2026-12-06)
 
 ### 🐛 Fixes
