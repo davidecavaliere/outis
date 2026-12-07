@@ -5,14 +5,17 @@ use alloy::primitives::{Address, U256};
 use alloy::signers::local::PrivateKeySigner;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use libp2p::Multiaddr;
 use tracing::info;
 
 #[derive(Parser)]
 #[command(about = "Outis relay node")]
 struct Args {
-    /// Addresses to listen on.
+    /// Addresses to listen on. With --home and none given, a port picked at
+    /// random on first run and kept in the data dir: TCP and QUIC on it,
+    /// WebSocket and WebRTC on the next one.
     #[arg(long, default_values = ["/ip4/0.0.0.0/tcp/4001", "/ip4/0.0.0.0/udp/4001/quic-v1", "/ip4/0.0.0.0/tcp/4002/ws", "/ip4/0.0.0.0/udp/4003/webrtc-direct"])]
     listen: Vec<Multiaddr>,
 
@@ -21,6 +24,12 @@ struct Args {
     /// behind NAT or inside a container.
     #[arg(long)]
     external: Vec<Multiaddr>,
+
+    /// A relay at home, behind a router: maps its ports by UPnP, checks what
+    /// is reachable from outside, and takes a reservation on the --peer
+    /// relays so it can be reached through them when nothing else works.
+    #[arg(long, env = "OUTIS_HOME", conflicts_with = "external")]
+    home: bool,
 
     /// Where the relay's ed25519 identity lives. Created on first run.
     #[arg(long, default_value = "relay.key")]
@@ -72,7 +81,21 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let args = Args::parse();
+    let matches = Args::command().get_matches();
+    let mut args = Args::from_arg_matches(&matches)?;
+    if args.home && matches.value_source("listen") == Some(ValueSource::DefaultValue) {
+        std::fs::create_dir_all(&args.data_dir)?;
+        let port = home_port(&args.data_dir.join("port"))?;
+        args.listen = [
+            format!("/ip4/0.0.0.0/tcp/{port}"),
+            format!("/ip4/0.0.0.0/udp/{port}/quic-v1"),
+            format!("/ip4/0.0.0.0/tcp/{}/ws", port + 1),
+            format!("/ip4/0.0.0.0/udp/{}/webrtc-direct", port + 1),
+        ]
+        .iter()
+        .map(|a| a.parse())
+        .collect::<Result<_, _>>()?;
+    }
     let chain = match (args.chain_rpc, args.contract) {
         (Some(rpc), Some(contract)) => Some(outis_relay::ChainConfig {
             rpc,
@@ -92,6 +115,7 @@ async fn main() -> Result<()> {
         external: args.external,
         data_dir: args.data_dir,
         peers: args.peers,
+        home: args.home,
         chain,
     })
     .await?;
@@ -105,6 +129,22 @@ async fn main() -> Result<()> {
             info!("shutting down");
             Ok(())
         }
+    }
+}
+
+/// The port a home relay listens on: picked once, so its listing in the
+/// registry does not change, and costs a transaction, on every restart.
+fn home_port(path: &Path) -> Result<u16> {
+    match std::fs::read_to_string(path) {
+        Ok(port) => Ok(port.trim().parse()?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Whatever free port the system hands out.
+            let port = std::net::TcpListener::bind("0.0.0.0:0")?.local_addr()?.port();
+            std::fs::write(path, port.to_string())?;
+            info!(port, "picked a port");
+            Ok(port)
+        }
+        Err(e) => Err(e.into()),
     }
 }
 

@@ -26,13 +26,16 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use futures::StreamExt;
+use libp2p::core::transport::ListenerId;
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel};
+use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{ConnectionId, NetworkBehaviour, SwarmEvent};
 use libp2p::{
-    Multiaddr, PeerId, Swarm, SwarmBuilder, autonat, identify, noise, ping, relay, tcp, yamux,
+    Multiaddr, PeerId, Swarm, SwarmBuilder, autonat, dcutr, identify, noise, ping, relay, tcp,
+    upnp, yamux,
 };
 use libp2p_webrtc::tokio as webrtc;
 use negentropy::Id;
@@ -62,6 +65,11 @@ const GET_BATCH: usize = 500;
 /// reachable. A device coming online triggers a push at once; this only
 /// catches a push that failed.
 const RETRY_HELD_EVERY: Duration = Duration::from_secs(60);
+/// How long reachable addresses get to settle before the registry is told:
+/// UPnP, AutoNAT and reservations tend to report together.
+const LISTING_SETTLES: Duration = Duration::from_secs(3);
+/// Most public relays a home relay takes a reservation on.
+const MAX_RESERVATIONS: usize = 2;
 
 pub struct Config {
     pub keypair: Keypair,
@@ -75,6 +83,11 @@ pub struct Config {
     pub peers: Vec<Multiaddr>,
     /// Paid mailboxes. Without it, storing mail is free.
     pub chain: Option<ChainConfig>,
+    /// A relay at home, behind a router: it maps its ports by UPnP, has
+    /// AutoNAT confirm what is reachable, and takes a reservation on the
+    /// relays in `peers` so it can be reached through them when nothing is.
+    /// It announces whatever works, and again whenever that changes.
+    pub home: bool,
 }
 
 /// A running relay. Dropping it does not stop it; call `shutdown`.
@@ -121,7 +134,7 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     // handshake would panic.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let certificate = webrtc_certificate(&config.data_dir)?;
-    let mut swarm = build_swarm(config.keypair, certificate).await?;
+    let mut swarm = build_swarm(config.keypair, certificate, config.home).await?;
     let mut pending = HashSet::new();
     for addr in &config.listen {
         pending.insert(swarm.listen_on(addr.clone())?);
@@ -134,7 +147,11 @@ pub async fn spawn(config: Config) -> Result<Relay> {
         swarm,
         store,
         me: peer_id,
-        announce_listen_addrs: config.external.is_empty(),
+        announce_listen_addrs: config.external.is_empty() && !config.home,
+        home: config.home,
+        reserved: HashMap::new(),
+        circuits: Vec::new(),
+        listing_changed: false,
         relays: HashMap::new(),
         synced: HashSet::new(),
         bootstrap: config.peers,
@@ -160,7 +177,8 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     }
     info!(%peer_id, ?addrs, "relay up");
 
-    if let Some(billing) = &node.billing {
+    // A home relay announces once it knows what is reachable.
+    if let Some(billing) = node.billing.as_ref().filter(|_| !config.home) {
         // The registry lists where clients dial, without the id: the listing
         // carries it apart.
         let listed = node.swarm.external_addresses().map(|a| without_p2p(a.clone())).collect();
@@ -171,12 +189,14 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     let task = tokio::spawn(async move {
         let mut resync = tokio::time::interval(RESYNC_EVERY);
         let mut retry = tokio::time::interval(RETRY_HELD_EVERY);
+        let mut listing = tokio::time::interval(LISTING_SETTLES);
         let mut charge = charge_every.map(tokio::time::interval);
         loop {
             tokio::select! {
                 event = node.swarm.select_next_some() => node.on_event(event),
                 _ = resync.tick() => node.resync(),
                 _ = retry.tick() => node.deliver_all_held(),
+                _ = listing.tick() => node.announce_if_changed(),
                 Some(event) = billing_rx.recv() => node.on_billing(event),
                 _ = async { charge.as_mut().expect("guarded").tick().await }, if charge.is_some() => {
                     if let Some(billing) = node.billing.as_mut() {
@@ -206,6 +226,9 @@ mod behaviour {
         pub(super) autonat: autonat::v2::server::Behaviour,
         pub(super) relay: relay::Behaviour,
         pub(super) relay_client: relay::client::Behaviour,
+        pub(super) dcutr: dcutr::Behaviour,
+        pub(super) upnp: Toggle<upnp::tokio::Behaviour>,
+        pub(super) autonat_client: Toggle<autonat::v2::client::Behaviour>,
         pub(super) rpc: request_response::json::Behaviour<RelayRequest, RelayResponse>,
         pub(super) federation:
             request_response::json::Behaviour<FederationRequest, FederationResponse>,
@@ -218,6 +241,13 @@ struct Node {
     store: Store,
     me: PeerId,
     announce_listen_addrs: bool,
+    home: bool,
+    /// Public relays this home relay holds a reservation on, or asked for.
+    reserved: HashMap<ListenerId, PeerId>,
+    /// The configured relays to take them from, each ending in its id.
+    circuits: Vec<Multiaddr>,
+    /// The reachable addresses changed since the registry was last told.
+    listing_changed: bool,
     /// Every other relay known, by id, with the addresses it announced,
     /// each ending in its id. A relay behind a proxy has one address for the
     /// world and another for its neighbours; all of them are kept and tried.
@@ -249,6 +279,11 @@ struct Waiting {
 impl Node {
     fn on_new_listen_addr(&mut self, address: Multiaddr) {
         info!(%address, "listening");
+        // A circuit through a public relay is reachable by definition.
+        if self.home && address.iter().any(|p| p == Protocol::P2pCircuit) {
+            self.swarm.add_external_address(address.clone());
+            self.listing_changed = true;
+        }
         // A relay with no confirmed external address hands out reservations
         // with no addresses in them, which clients reject outright.
         if self.announce_listen_addrs {
@@ -286,16 +321,42 @@ impl Node {
         match event {
             SwarmEvent::NewListenAddr { address, .. } => self.on_new_listen_addr(address),
             SwarmEvent::ConnectionEstablished { peer_id, connection_id, .. } => {
+                if self.home {
+                    self.reserve_more();
+                }
                 if let Some(addr) = self.bootstrap_dials.remove(&connection_id) {
                     self.bootstrap.retain(|a| *a != addr);
-                    self.learn_relay(with_peer(addr, peer_id));
+                    self.learn_relay(with_peer(addr.clone(), peer_id));
                     self.sync(peer_id);
+                    self.reserve(addr, peer_id);
                 }
             }
             SwarmEvent::OutgoingConnectionError { connection_id, .. } => {
                 self.bootstrap_dials.remove(&connection_id);
             }
             SwarmEvent::Behaviour(BehaviourEvent::Relay(event)) => on_relay_event(event),
+            SwarmEvent::ExternalAddrConfirmed { address } => {
+                info!(%address, "reachable");
+                self.listing_changed = true;
+            }
+            SwarmEvent::ExternalAddrExpired { address } => {
+                info!(%address, "no longer reachable");
+                self.listing_changed = true;
+            }
+            SwarmEvent::ListenerClosed { listener_id, addresses, .. } => {
+                if let Some(relay) = self.reserved.remove(&listener_id) {
+                    info!(%relay, "reservation lost");
+                    for address in &addresses {
+                        self.swarm.remove_external_address(address);
+                    }
+                    self.listing_changed = true;
+                }
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Upnp(event)) => match event {
+                upnp::Event::GatewayNotFound => info!("no UPnP gateway"),
+                upnp::Event::NonRoutableGateway => info!("UPnP gateway is behind another NAT"),
+                _ => {}
+            },
             SwarmEvent::Behaviour(BehaviourEvent::Rpc(request_response::Event::Message {
                 peer,
                 message: request_response::Message::Request { request, channel, .. },
@@ -652,6 +713,7 @@ impl Node {
             if let Some(id) = self.learn_relay(addr.clone()) {
                 self.bootstrap.retain(|a| *a != addr);
                 self.sync(id);
+                self.reserve(addr, id);
                 continue;
             }
             let opts = DialOpts::unknown_peer_id().address(addr.clone()).build();
@@ -659,6 +721,51 @@ impl Node {
             if let Err(error) = self.swarm.dial(opts) {
                 debug!(%error, "cannot dial relay");
             }
+        }
+        self.reserve_more();
+    }
+
+    /// Remembers a configured relay to hold a reservation on, at home.
+    fn reserve(&mut self, addr: Multiaddr, relay: PeerId) {
+        let addr = with_peer(addr, relay);
+        if self.home && !self.circuits.contains(&addr) {
+            self.circuits.push(addr);
+            self.reserve_more();
+        }
+    }
+
+    /// Asks for reservations until `MAX_RESERVATIONS` relays hold one, so a
+    /// home relay stays reachable when no direct address works.
+    fn reserve_more(&mut self) {
+        for addr in self.circuits.clone() {
+            if self.reserved.len() >= MAX_RESERVATIONS {
+                return;
+            }
+            let Some(Protocol::P2p(relay)) = addr.iter().last() else { continue };
+            // The relay client dials on its own and gives up if a dial is
+            // already under way, so ask only over a live connection.
+            if !self.swarm.is_connected(&relay) || self.reserved.values().any(|r| *r == relay) {
+                continue;
+            }
+            match self.swarm.listen_on(addr.clone().with(Protocol::P2pCircuit)) {
+                Ok(id) => {
+                    self.reserved.insert(id, relay);
+                }
+                Err(error) => warn!(%error, %relay, "cannot ask for a reservation"),
+            }
+        }
+    }
+
+    /// Tells the registry where this relay is reachable now, if that changed.
+    fn announce_if_changed(&mut self) {
+        if !std::mem::take(&mut self.listing_changed) {
+            return;
+        }
+        let Some(billing) = &self.billing else { return };
+        let addrs: Vec<Multiaddr> =
+            self.swarm.external_addresses().map(|a| without_p2p(a.clone())).collect();
+        if !addrs.is_empty() {
+            billing.announce(self.me, addrs);
         }
     }
     /// Pushes mail held here to `device` if it is reachable now: through the
@@ -779,6 +886,7 @@ fn on_relay_event(event: relay::Event) {
 async fn build_swarm(
     keypair: Keypair,
     certificate: webrtc::Certificate,
+    home: bool,
 ) -> Result<Swarm<Behaviour>> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
@@ -794,6 +902,9 @@ async fn build_swarm(
         .with_relay_client(noise::Config::new, yamux::Config::default)?
         .with_behaviour(|keypair, relay_client| Behaviour {
             relay_client,
+            dcutr: dcutr::Behaviour::new(keypair.public().to_peer_id()),
+            upnp: home.then(upnp::tokio::Behaviour::default).into(),
+            autonat_client: home.then(autonat::v2::client::Behaviour::default).into(),
             ping: ping::Behaviour::default(),
             identify: identify::Behaviour::new(
                 identify::Config::new("/outis/0.1.0".into(), keypair.public())

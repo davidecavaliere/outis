@@ -101,6 +101,7 @@ async fn spawn_relay(dir: &Path, keypair: Keypair, listen: &str, peers: Vec<Mult
         data_dir: dir.to_owned(),
         peers,
         chain: None,
+        home: false,
     })
     .await
     .unwrap()
@@ -744,6 +745,7 @@ async fn a_paid_relay_takes_mail_only_from_senders_with_credit_and_charges_for_i
             price,
             charge_every: Duration::from_secs(1),
         }),
+        home: false,
     })
     .await
     .unwrap();
@@ -848,6 +850,7 @@ async fn a_relay_lists_its_webrtc_address_on_its_public_ip() {
             price: U256::ZERO,
             charge_every: Duration::from_secs(600),
         }),
+        home: false,
     })
     .await
     .unwrap();
@@ -860,6 +863,54 @@ async fn a_relay_lists_its_webrtc_address_on_its_public_ip() {
                         && a.iter().any(|p| matches!(p, Protocol::Certhash(_)))
                 })
         })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_home_relay_lists_a_circuit_through_a_public_relay() {
+    use alloy::node_bindings::Anvil;
+    use alloy::primitives::U256;
+    use libp2p::multiaddr::Protocol;
+    use outis_chain::Chain;
+
+    let anvil = Anvil::new().try_spawn().expect("anvil (foundry) on PATH");
+    let rpc = anvil.endpoint();
+    let key = |i: usize| PrivateKeySigner::from(anvil.keys()[i].clone());
+    let contract = Chain::deploy(&rpc, key(0)).await.unwrap().address();
+    let reader = Chain::read(&rpc, contract).unwrap();
+
+    let public_dir = tempfile::tempdir().unwrap();
+    let public = relay(public_dir.path(), Keypair::generate_ed25519()).await;
+    let home_dir = tempfile::tempdir().unwrap();
+    let home = outis_relay::spawn(outis_relay::Config {
+        keypair: Keypair::generate_ed25519(),
+        listen: vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()],
+        external: Vec::new(),
+        data_dir: home_dir.path().to_owned(),
+        peers: vec![public.addrs()[0].clone()],
+        chain: Some(outis_relay::ChainConfig {
+            rpc: rpc.clone(),
+            contract,
+            key: key(1),
+            price: U256::ZERO,
+            charge_every: Duration::from_secs(600),
+        }),
+        home: true,
+    })
+    .await
+    .unwrap();
+
+    // Whatever else gets confirmed, the circuit through the public relay is
+    // listed: it is how the relay is reached when nothing else works.
+    let is_circuit = |a: &Multiaddr| a.iter().any(|p| p == Protocol::P2pCircuit);
+    eventually("the home relay's circuit in the registry", || async {
+        reader
+            .relays()
+            .await
+            .unwrap()
+            .iter()
+            .any(|l| l.peer_id == home.peer_id() && l.addrs.iter().any(is_circuit))
     })
     .await;
 }
