@@ -1,38 +1,43 @@
 #!/bin/sh
-# Installs an Outis release on a relay host. It is the forced command of the CI
+# Runs a new relay image on this host. It is the forced command of the CI
 # deploy key, so the key can do nothing else: the tag comes in as
-# SSH_ORIGINAL_COMMAND and the binary from the release itself, checked against
-# its published sha256. A leaked key can at worst reinstall an official release.
+# SSH_ORIGINAL_COMMAND and the image, `docker save | gzip`, on stdin.
+#
+# The host holds no GitHub or registry credential: CI, which can read the
+# private repository, builds the image from the release and streams it here.
+# The flip side: whoever holds the deploy key can run an image of their
+# choice as the outis user, so the key lives only in the repository's
+# deploy environment.
 set -eu
 
 tag=${SSH_ORIGINAL_COMMAND:-${1:-}}
 case "$tag" in
   v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) echo "usage: outis-deploy vX.Y.Z" >&2; exit 2 ;;
-esac
-case "$(uname -m)" in
-  x86_64) platform=linux-x64 ;;
-  aarch64) platform=linux-arm64 ;;
-  *) echo "unsupported architecture $(uname -m)" >&2; exit 2 ;;
+  *) echo "usage: outis-deploy vX.Y.Z < image.tar.gz" >&2; exit 2 ;;
 esac
 
-name="outis-$tag-$platform"
-url="https://github.com/davidecavaliere/outis/releases/download/$tag/$name.tar.gz"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cd "$work"
-
-curl -fsSLO "$url"
-curl -fsSLO "$url.sha256"
-sha256sum -c "$name.tar.gz.sha256"
-tar xzf "$name.tar.gz"
-"$name/outis-relay" --help >/dev/null
-
-sudo install -m 755 "$name/outis-relay" /usr/local/bin/outis-relay
-sudo systemctl restart outis-relay
-sleep 3
-systemctl is-active --quiet outis-relay || {
-  sudo journalctl -u outis-relay -n 30 --no-pager >&2
+dir=/opt/outis
+gunzip | sudo docker load -q
+sudo docker image inspect "outis-relay:$tag" >/dev/null 2>&1 || {
+  echo "the image on stdin is not outis-relay:$tag" >&2
   exit 1
 }
+
+sudo sed -i "s/^OUTIS_TAG=.*/OUTIS_TAG=$tag/" "$dir/.env"
+# Hosts set up before the container: retire the systemd relay first, it holds
+# the same ports.
+if systemctl is-enabled --quiet outis-relay 2>/dev/null; then
+  sudo systemctl disable --now outis-relay
+fi
+sudo docker compose -f "$dir/compose.yaml" --env-file "$dir/.env" up -d --remove-orphans
+sleep 5
+state=$(sudo docker compose -f "$dir/compose.yaml" --env-file "$dir/.env" ps --format '{{.State}}' relay)
+[ "$state" = running ] || {
+  sudo docker compose -f "$dir/compose.yaml" --env-file "$dir/.env" logs --tail 30 relay >&2
+  exit 1
+}
+
+# Keep the three newest images to roll back to; drop the rest.
+sudo docker image ls outis-relay --format '{{.CreatedAt}}\t{{.Repository}}:{{.Tag}}' \
+  | sort -r | tail -n +4 | cut -f2 | xargs -r sudo docker image rm -f >/dev/null
 echo "outis-relay $tag running on $(hostname)"
