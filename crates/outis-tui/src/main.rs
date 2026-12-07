@@ -28,7 +28,7 @@ use crate::ui::onboarding::{self, Device};
 
 /// The first public relay.
 const DEFAULT_RELAY: &str =
-    "/ip4/51.170.244.223/tcp/4001/p2p/12D3KooWJ6jdqVzEaWMxYH9uxyvPw5z54SNHi2skVYTK898KmWxJ";
+    "/ip4/92.5.133.36/tcp/4001/p2p/12D3KooWJ6jdqVzEaWMxYH9uxyvPw5z54SNHi2skVYTK898KmWxJ";
 
 #[derive(Parser)]
 #[command(name = "outis", about = "Outis: a messenger addressed by wallet, delivered peer to peer")]

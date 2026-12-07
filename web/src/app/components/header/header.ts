@@ -38,7 +38,7 @@ export class Header {
   }
 }
 
-/** `51.170.244.223:4003`, as the TUI labels a relay. */
+/** `92.5.133.36:4003`, as the TUI labels a relay. */
 export function relayLabel(addr: string): string {
   const parts = addr.split('/');
   const host = parts[2] ?? addr;
