@@ -3,6 +3,12 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.6.0](https://github.com/davidecavaliere/outis/compare/v0.5.2...v0.6.0) (2026-12-07)
+
+### 🚀 Features
+
+- **relay:** Run a relay at home, behind a router (#5) ([d0fe548](https://github.com/davidecavaliere/outis/commit/d0fe5488a583627f8b69261c9d3d3b19598b166b))
+
 ## [0.5.2](https://github.com/davidecavaliere/outis/compare/v0.5.1...v0.5.2) (2026-12-07)
 
 ### 🐛 Fixes
