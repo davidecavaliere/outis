@@ -73,7 +73,7 @@ not when, not how many per person.
 
 ## Try it
 
-Every [release](https://github.com/davidecavaliere/outis/releases) carries
+Every [release](https://github.com/microgamma/outis/releases) carries
 `outis` (the TUI), `outis-relay` and `outis-peer` for Linux x64, Linux arm64
 and macOS arm64, each a single binary. To build from source you need Rust
 1.96+.
@@ -96,8 +96,9 @@ profile with `--profile <name>` to talk to yourself.
 
 ### In the browser
 
-`web/` is the same thing as a PWA, published on AWS (S3 behind CloudFront,
-`infra/web.yml`) with each release: the engine is the Rust code compiled to
+`web/` is the same thing as a PWA, live at https://outis.microgamma.io and
+published on AWS (S3 behind CloudFront, `infra/web.yml`) with each release:
+the engine is the Rust code compiled to
 WebAssembly, and the screen is the TUI's, keys included. A page can't open a
 plain socket, so it reaches relays over WebRTC: each relay listens on UDP
 4003 with a self-signed certificate whose hash goes in its address, so no
