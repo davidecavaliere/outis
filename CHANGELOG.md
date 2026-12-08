@@ -3,6 +3,12 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.6.2](https://github.com/davidecavaliere/outis/compare/v0.6.1...v0.6.2) (2026-12-08)
+
+### 🐛 Fixes
+
+- **relay:** The public relay moves to ports 4101-4103 (#11) ([42a0609](https://github.com/davidecavaliere/outis/commit/42a0609afa2d3f0e637c09fc3fd724b21362e333))
+
 ## [0.6.1](https://github.com/davidecavaliere/outis/compare/v0.6.0...v0.6.1) (2026-12-07)
 
 ### 🐛 Fixes
