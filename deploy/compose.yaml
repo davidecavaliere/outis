@@ -19,9 +19,15 @@ services:
       - --key-file=/data/relay.key
       - --data-dir=/data/data
       - --operator-key-file=/data/operator.key
-      - --external=/ip4/${PUBLIC_IP:?}/tcp/4001
-      - --external=/ip4/${PUBLIC_IP}/udp/4001/quic-v1
-      - --external=/ip4/${PUBLIC_IP}/tcp/4002/ws
+      # Not the default 4001-4003: those belong to microgamma's relay, which
+      # shares the host.
+      - --listen=/ip4/0.0.0.0/tcp/4101
+      - --listen=/ip4/0.0.0.0/udp/4101/quic-v1
+      - --listen=/ip4/0.0.0.0/tcp/4102/ws
+      - --listen=/ip4/0.0.0.0/udp/4103/webrtc-direct
+      - --external=/ip4/${PUBLIC_IP:?}/tcp/4101
+      - --external=/ip4/${PUBLIC_IP}/udp/4101/quic-v1
+      - --external=/ip4/${PUBLIC_IP}/tcp/4102/ws
     mem_limit: 400m
     logging:
       driver: journald

@@ -28,4 +28,4 @@ OUTIS_CONTRACT=0xDef8fcc55e816997aDF30a0c2521C2E5876Ad342
 OUTIS_PRICE=1000000000000000
 ENV
 sudo chmod 600 /opt/outis/.env
-echo "ready: open TCP 4001-4002 and UDP 4001, 4003 to the world, then deploy"
+echo "ready: open TCP 4101-4102 and UDP 4101, 4103 to the world, then deploy"
