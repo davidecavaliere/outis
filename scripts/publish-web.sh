@@ -17,11 +17,14 @@ output() {
 bucket=$(output BucketName)
 distribution=$(output DistributionId)
 
+# Named by prefix, not by a dash: ngsw-worker.js and safety-worker.js have one
+# too, and they must never be cached.
+hashed=(--include 'main-*.js' --include 'chunk-*.js' --include 'polyfills-*.js' --include 'styles-*.css')
 aws s3 sync "$dist" "s3://$bucket" --delete --only-show-errors \
-  --exclude '*' --include '*-*.js' --include '*-*.css' --exclude 'ngsw-worker.js' --exclude 'safety-worker.js' \
+  --exclude '*' "${hashed[@]}" \
   --cache-control 'public,max-age=31536000,immutable'
 aws s3 sync "$dist" "s3://$bucket" --delete --only-show-errors \
-  --exclude '*-*.js' --exclude '*-*.css' --exclude 'wasm/*' \
+  --exclude 'main-*.js' --exclude 'chunk-*.js' --exclude 'polyfills-*.js' --exclude 'styles-*.css' --exclude 'wasm/*' \
   --cache-control 'public,max-age=0,must-revalidate'
 aws s3 cp "$dist/wasm/outis_bg.wasm" "s3://$bucket/wasm/outis_bg.wasm" --only-show-errors \
   --content-type application/wasm --cache-control 'public,max-age=0,must-revalidate'
