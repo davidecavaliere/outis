@@ -11,7 +11,7 @@ All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.\n
 """
 body = """
-{%- set repo = "https://github.com/davidecavaliere/outis" -%}
+{%- set repo = "https://github.com/microgamma/outis" -%}
 {% if version -%}
     ## [{{ version | trim_start_matches(pat="v") }}]\
     {%- if previous.version %}({{ repo }}/compare/{{ previous.version }}...{{ version }})\
