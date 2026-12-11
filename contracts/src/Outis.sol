@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity ^0.8.24;
 
+import {Rewards, IFeeMRegistrar, IOutisTally} from "./Rewards.sol";
+
 /// @title Outis relay registry and sender credit
 /// @notice Relays list themselves here; senders prepay the relay they send
 /// through. Nothing about messages is ever written here: a relay counts the
@@ -36,6 +38,19 @@ contract Outis {
     mapping(address operator => Relay) internal relays;
     mapping(address sender => mapping(address operator => Credit)) public credit;
 
+    /// Passes FeeM on to relays, split by the fees they earned here. Made by
+    /// this contract, so the two can only ever point at each other.
+    Rewards public immutable rewards;
+    /// The period fees are being counted in; Rewards closes it on each claim.
+    uint256 public period;
+    mapping(uint256 period => mapping(address operator => uint256)) public earned;
+    mapping(uint256 period => uint256) public earnedTotal;
+
+    /// The deployer sets up FeeM once and receives the development cut.
+    constructor() {
+        rewards = new Rewards(IOutisTally(address(this)), msg.sender, msg.sender);
+    }
+
     event RelayRegistered(address indexed operator, bytes peerId);
     event RelayUpdated(address indexed operator);
     event RelayRetired(address indexed operator);
@@ -53,6 +68,7 @@ contract Outis {
     error StillLocked(uint64 unlocksAt);
     error NothingPending();
     error TransferFailed();
+    error NotRewards();
 
     // ---- relays ------------------------------------------------------------
 
@@ -148,6 +164,11 @@ contract Outis {
         } else {
             revert InsufficientCredit(c.balance + c.pending, amount);
         }
+        // A relay charging itself moves its own money: it earns no share.
+        if (sender != msg.sender) {
+            earned[period][msg.sender] += amount;
+            earnedTotal[period] += amount;
+        }
         emit Charged(sender, msg.sender, amount);
         _send(msg.sender, amount);
     }
@@ -159,6 +180,23 @@ contract Outis {
         uint256 price = relays[operator].price;
         messages = price == 0 ? type(uint256).max : c.balance / price;
         withdrawing = c.pending != 0;
+    }
+
+    // ---- rewards -----------------------------------------------------------
+
+    /// Ends the period being counted; its tally is final from here on.
+    function closePeriod() external onlyRewards returns (uint256 closed) {
+        closed = period++;
+    }
+
+    /// FeeM counts the gas of contracts that registered themselves.
+    function feemRegister(IFeeMRegistrar registrar, uint256 projectId) external onlyRewards {
+        registrar.selfRegister(projectId);
+    }
+
+    modifier onlyRewards() {
+        if (msg.sender != address(rewards)) revert NotRewards();
+        _;
     }
 
     // ---- internals ---------------------------------------------------------
