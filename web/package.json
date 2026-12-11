@@ -15,7 +15,7 @@
     "@microphi/di": "^2.16.0",
     "@microphi/flux": "^3.3.0",
     "@microphi/store": "^2.13.1",
-    "@microphi/styles": "^1.5.2",
+    "@microphi/styles": "^1.5.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "~7.8.0",
     "utopia-core-scss": "^1.3.1",

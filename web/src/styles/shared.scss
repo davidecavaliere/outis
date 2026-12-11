@@ -20,17 +20,7 @@
 // Only the partials this app uses.
 @use '@microphi/styles/scss/display';
 @use '@microphi/styles/scss/flex';
-// Without fx-flex's '' breakpoint: its hidden utility comes out as
-// `@media (max-width: px)`, which lightningcss (Vite 8) rejects.
-@use '@microphi/styles/scss/fx-flex' with (
-  $breakpoints: (
-    'xs-': 400,
-    'sm-': 750,
-    'md-': 900,
-    'lg-': 1200,
-    'xlg-': 1450,
-  )
-);
+@use '@microphi/styles/scss/fx-flex';
 @use '@microphi/styles/scss/sizing';
 @use '@microphi/styles/scss/position';
 @use '@microphi/styles/scss/spacing-v2';
