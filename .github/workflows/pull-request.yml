@@ -69,7 +69,7 @@ jobs:
       - name: Exported ABI is current
         run: ../scripts/export-contract.sh && git diff --exit-code ../crates/outis-chain/abi
 
-  # The PWA: the engine compiled to WebAssembly, the Angular app's unit tests,
+  # The PWA: the engine compiled to WebAssembly, the flux app's unit tests,
   # and two browsers talking through a real relay over WebRTC.
   Web:
     name: web
@@ -99,9 +99,9 @@ jobs:
         env:
           RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
       - name: Unit tests
-        run: npx ng test --watch=false
+        run: npx vitest run
       - name: Build
-        run: npx ng build
+        run: npm run build
       - name: Relay for the end-to-end tests
         run: cargo build -p outis-relay --locked
         env:

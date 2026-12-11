@@ -1,4 +1,4 @@
-import { inject, Injectable } from '@angular/core';
+import { Injectable, injector } from '@microphi/di';
 import { Effect, makeStore, Reduce, Store } from '@microphi/store';
 import {
   catchError,
@@ -30,12 +30,12 @@ export const RETRY_STEP_MS = 5_000;
 export const RETRY_MAX_MS = 30_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-@Injectable({ providedIn: 'root' })
+@Injectable()
 export class AppStore extends Store<AppState, AppActions> implements makeStore<AppState, AppActions> {
-  private readonly engine = inject(Engine);
-  private readonly wallet = inject(Wallet);
-  private readonly registry = inject(Registry);
-  private readonly history = inject(History);
+  private readonly engine = injector(Engine);
+  private readonly wallet = injector(Wallet);
+  private readonly registry = injector(Registry);
+  private readonly history = injector(History);
 
   constructor() {
     super(initialState);
@@ -248,6 +248,24 @@ export class AppStore extends Store<AppState, AppActions> implements makeStore<A
   }
 
   @Effect()
+  answer(text: string): Observable<never> {
+    const line = text.trim();
+    if (this.snapshot.prompt === 'new') {
+      const [address = '', ...nick] = line.split(/\s+/);
+      this.dispatch('addContact', { address, nickname: nick.join(' ') || null });
+    } else if (this.snapshot.prompt === 'rename') {
+      this.dispatch('rename', line);
+    }
+    return EMPTY;
+  }
+
+  /** Never reached: `answer` acts through `addContact` and `rename`. */
+  @Reduce()
+  onAnswer(state: AppState): AppState {
+    return state;
+  }
+
+  @Effect()
   open(address: string): Observable<string> {
     return of(key(address));
   }
@@ -344,14 +362,26 @@ export class AppStore extends Store<AppState, AppActions> implements makeStore<A
   }
 
   @Effect()
-  copy(which: 'mine' | 'theirs'): Observable<Notice> {
+  copy(which: 'mine' | 'theirs' | 'link'): Observable<Notice> {
     const s = this.snapshot;
-    const address =
-      which === 'mine' ? s.device?.address : s.active && s.conversations[s.active]?.contact.address;
-    if (!address) return of({ text: 'no conversation open', error: true });
-    return defer(() => navigator.clipboard.writeText(address)).pipe(
-      map(() => ({ text: which === 'mine' ? `copied your address ${address}` : `copied ${address}`, error: false })),
-      catchError(() => of({ text: 'could not reach the clipboard', error: true })),
+    const text =
+      which === 'mine'
+        ? s.device?.address
+        : which === 'link'
+          ? s.link?.message
+          : s.active && s.conversations[s.active]?.contact.address;
+    if (!text) return of({ text: which === 'link' ? 'no message to sign yet' : 'no conversation open', error: true });
+    const done =
+      which === 'mine'
+        ? `copied your address ${text}`
+        : which === 'link'
+          ? 'message copied: sign it, then paste the signature'
+          : `copied ${text}`;
+    return defer(() => navigator.clipboard.writeText(text)).pipe(
+      map(() => ({ text: done, error: false })),
+      catchError(() =>
+        of({ text: which === 'link' ? 'could not reach the clipboard: select the message' : 'could not reach the clipboard', error: true }),
+      ),
     );
   }
 

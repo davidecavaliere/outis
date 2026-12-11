@@ -1,13 +1,14 @@
-import { Injectable } from '@angular/core';
+import { Injectable } from '@microphi/di';
 import { defer, from, map, Observable, shareReplay } from 'rxjs';
 import init, { Device, Peer } from '../../wasm/outis';
+import wasmUrl from '../../wasm/outis_bg.wasm?url';
 import { Engine } from './engine';
 import { DeviceInfo, EngineEvent } from './events';
 
-/** The Rust engine, loaded once from `wasm/outis_bg.wasm`. */
+/** The Rust engine, loaded once; Vite names the file by its hash. */
 @Injectable()
 export class WasmEngine extends Engine {
-  private readonly ready$ = defer(() => from(init({ module_or_path: 'wasm/outis_bg.wasm' }))).pipe(
+  private readonly ready$ = defer(() => from(init({ module_or_path: wasmUrl }))).pipe(
     shareReplay(1),
   );
   private device?: Device;

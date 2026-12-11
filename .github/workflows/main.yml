@@ -224,7 +224,7 @@ jobs:
         env:
           RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
       - name: Build
-        run: npx ng build
+        run: npm run build
         working-directory: web
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -237,4 +237,4 @@ jobs:
             --no-fail-on-empty-changeset \
             --parameter-overrides DomainName="${{ vars.WEB_DOMAIN }}" CertificateArn="${{ vars.WEB_CERTIFICATE_ARN }}"
       - name: Upload
-        run: scripts/publish-web.sh outis-web web/dist/outis/browser
+        run: scripts/publish-web.sh outis-web web/dist

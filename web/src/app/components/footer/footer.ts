@@ -1,5 +1,5 @@
-import { AsyncPipe } from '@angular/common';
-import { Component, inject, input } from '@angular/core';
+import { injector } from '@microphi/di';
+import { Component, css, html, Input } from '@microphi/flux';
 import { AppStore } from '../../store/app.store';
 
 const COMPOSER: [string, string][] = [
@@ -24,25 +24,7 @@ const LIST: [string, string][] = [
 /** Key hints, or the last notice for a few seconds; the marks on the right. */
 @Component({
   selector: 'o-footer',
-  imports: [AsyncPipe],
-  template: `
-    @if (notice$ | async; as notice) {
-      <span role="status" [class]="notice.error ? 'o-error' : 'o-success'"
-        >{{ notice.error ? '✗' : '✓' }} {{ notice.text }}</span
-      >
-    } @else {
-      <span class="hints">
-        @for (h of zone() === 'list' ? list : composer; track h[0]) {
-          <span><span class="o-key">{{ h[0] }}</span> <span class="o-muted">{{ h[1] }}</span></span>
-        }
-      </span>
-    }
-    <span class="legend o-muted" aria-hidden="true">
-      <span>○ sending</span>&nbsp; <span class="o-warning">◐</span> mailbox&nbsp; <span class="o-success">●</span> delivered&nbsp;
-      <span class="o-success">◉</span> read&nbsp; <span class="o-error">✗</span> failed&nbsp; ◇ copy
-    </span>
-  `,
-  styles: `
+  style: css`
     :host {
       display: flex;
       justify-content: space-between;
@@ -62,10 +44,24 @@ const LIST: [string, string][] = [
       }
     }
   `,
+  template: html`
+    <span fx-if="notice$" role="status" [className]="notice$.error ? 'o-error' : 'o-success'"
+      >{{ notice$.error ? '✗' : '✓' }} {{ notice$.text }}</span
+    >
+    <span fx-else class="hints">
+      <span fx-for="h of zone === 'list' ? list : composer; track h[0]"
+        ><span class="o-key">{{ h[0] }}</span> <span class="o-muted">{{ h[1] }}</span></span
+      >
+    </span>
+    <span class="legend o-muted" aria-hidden="true">
+      <span>○ sending</span>&nbsp; <span class="o-warning">◐</span> mailbox&nbsp; <span class="o-success">●</span> delivered&nbsp;
+      <span class="o-success">◉</span> read&nbsp; <span class="o-error">✗</span> failed&nbsp; ◇ copy
+    </span>
+  `,
 })
 export class Footer {
-  private readonly store = inject(AppStore);
-  readonly zone = input<'list' | 'composer'>('composer');
+  private readonly store = injector(AppStore);
+  @Input() zone: 'list' | 'composer' = 'composer';
   readonly notice$ = this.store.select((s) => s.notice);
   readonly composer = COMPOSER;
   readonly list = LIST;

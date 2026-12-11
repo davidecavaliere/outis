@@ -1,34 +1,11 @@
-import { AsyncPipe } from '@angular/common';
-import { Component, inject, input, viewChild } from '@angular/core';
-import { Contacts } from '../../components/contacts/contacts';
-import { Conversation } from '../../components/conversation/conversation';
-import { Footer } from '../../components/footer/footer';
-import { Header } from '../../components/header/header';
-import { Help } from '../../components/help/help';
-import { Prompt } from '../../components/prompt/prompt';
+import { injector } from '@microphi/di';
+import { Component, css, html, Input } from '@microphi/flux';
 import { AppStore } from '../../store/app.store';
 
 /** The TUI's one screen: header, contacts | conversation, footer. */
 @Component({
   selector: 'o-chat',
-  imports: [AsyncPipe, Contacts, Conversation, Footer, Header, Help, Prompt],
-  template: `
-    <o-header />
-    <div class="panes" [class.reading]="!!(active$ | async)">
-      <o-contacts class="contacts" [focused]="zone() === 'list'" />
-      <div class="right fx-flex fx-flex-col">
-        <o-conversation class="fx-flex-1" [focused]="zone() === 'composer'" />
-        @if (prompt$ | async) {
-          <o-prompt />
-        }
-      </div>
-    </div>
-    <o-footer [zone]="zone()" />
-    @if (help$ | async) {
-      <o-help />
-    }
-  `,
-  styles: `
+  style: css`
     :host {
       display: grid;
       grid-template-rows: var(--o-cell) 1fr var(--o-cell);
@@ -43,30 +20,42 @@ import { AppStore } from '../../store/app.store';
       padding-top: calc(var(--o-cell) / 2);
     }
     .right {
+      display: flex;
+      flex-direction: column;
       min-height: 0;
       min-width: 0;
+    }
+    o-conversation {
+      flex: 1;
     }
     /* Phones: the list, or the open conversation. */
     @media (max-width: 720px) {
       .panes {
         grid-template-columns: 1fr;
       }
-      .panes.reading .contacts,
+      .panes.reading o-contacts,
       .panes:not(.reading) .right {
         display: none;
       }
     }
   `,
+  template: html`
+    <o-header></o-header>
+    <div class="panes" [class.reading]="!!active$">
+      <o-contacts [focused]="zone === 'list'"></o-contacts>
+      <div class="right">
+        <o-conversation [focused]="zone === 'composer'"></o-conversation>
+        <o-prompt fx-if="prompt$"></o-prompt>
+      </div>
+    </div>
+    <o-footer [zone]="zone"></o-footer>
+    <o-help fx-if="help$"></o-help>
+  `,
 })
 export class Chat {
-  private readonly store = inject(AppStore);
-  readonly zone = input<'list' | 'composer'>('composer');
+  private readonly store = injector(AppStore);
+  @Input() zone: 'list' | 'composer' = 'composer';
   readonly active$ = this.store.select((s) => s.active);
   readonly prompt$ = this.store.select((s) => s.prompt);
   readonly help$ = this.store.select((s) => s.help);
-  private readonly conversation = viewChild(Conversation);
-
-  focusComposer(): void {
-    this.conversation()?.focusComposer();
-  }
 }

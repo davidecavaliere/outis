@@ -19,7 +19,7 @@ One-time setup:
    domain to the distribution (stack output `Url`).
 
 By hand: `aws cloudformation deploy --stack-name outis-web --template-file infra/web.yml`,
-then `scripts/publish-web.sh outis-web web/dist/outis/browser`.
+then `scripts/publish-web.sh outis-web web/dist`.
 
 ## The relays
 

@@ -1,3 +1,4 @@
+import { Injectable } from '@microphi/di';
 import { Observable } from 'rxjs';
 import { DeviceInfo, EngineEvent } from './events';
 
@@ -5,6 +6,7 @@ import { DeviceInfo, EngineEvent } from './events';
  * The peer engine as the app sees it. The real one is Rust compiled to
  * WebAssembly (`WasmEngine`); tests provide a fake.
  */
+@Injectable()
 export abstract class Engine {
   /** Opens (or makes) this browser's device for `profile`. */
   abstract open(profile: string): Observable<DeviceInfo>;

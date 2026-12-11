@@ -30,6 +30,8 @@ export interface AppActions {
   send(text: string): Observable<Sent>;
   addContact(contact: Contact): Observable<Contact>;
   rename(nickname: string): Observable<string>;
+  /** The prompt line: `0x… nick` for a new conversation, or a nickname. */
+  answer(text: string): Observable<never>;
   /** Opens `address`'s conversation; an empty address closes it. */
   open(address: string): Observable<string>;
   /** Moves the selection by `delta` in the list (±Infinity: first / last). */
@@ -38,8 +40,8 @@ export interface AppActions {
   closePrompt(): Observable<void>;
   toggleHelp(): Observable<void>;
   toggleDetails(): Observable<void>;
-  /** Copies yours (`'mine'`) or the open conversation's address. */
-  copy(which: 'mine' | 'theirs'): Observable<Notice>;
+  /** Copies yours (`'mine'`), the open conversation's address, or the link message. */
+  copy(which: 'mine' | 'theirs' | 'link'): Observable<Notice>;
   notify(notice: Notice | null): Observable<Notice | null>;
   fail(error: string): Observable<string>;
 }
