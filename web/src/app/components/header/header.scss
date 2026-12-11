@@ -1,4 +1,8 @@
 :host {
+  display: flex;
+  align-items: center;
+  gap: var(--fx-xs);
+  padding: 0 var(--fx-xs);
   height: var(--o-cell);
   white-space: nowrap;
   overflow: hidden;

@@ -1,32 +1,27 @@
-import { AsyncPipe } from '@angular/common';
-import { Component, inject } from '@angular/core';
+import { injector } from '@microphi/di';
+import { Component, html } from '@microphi/flux';
 import { map } from 'rxjs';
 import { AppStore } from '../../store/app.store';
+import style from './header.scss?inline';
 
 /** `outis 0x… ctrl+y copies it` · connection and relays on the right. */
 @Component({
   selector: 'o-header',
-  imports: [AsyncPipe],
-  template: `
+  style,
+  template: html`
     <span class="logo">outis</span>
-    <button type="button" class="me" (click)="copy()" title="copy your address">
-      {{ address$ | async }}
-    </button>
+    <button type="button" class="me" (click)="copy()" title="copy your address">{{ address$ }}</button>
     <span class="o-muted hint"><span class="o-key">ctrl+y</span> copies it</span>
     <span class="grow"></span>
-    @if (conn$ | async; as conn) {
-      <span class="conn" [class]="conn" role="status">
-        <span class="dot" aria-hidden="true">{{ conn === 'online' ? '●' : '◌' }}</span>
-        {{ conn }}
-      </span>
-    }
-    <span class="o-muted relay">{{ relay$ | async }}</span>
+    <span fx-if="conn$" [className]="'conn ' + conn$" role="status">
+      <span class="dot" aria-hidden="true">{{ conn$ === 'online' ? '●' : '◌' }}</span>
+      {{ conn$ }}
+    </span>
+    <span class="o-muted relay">{{ relay$ }}</span>
   `,
-  styleUrl: './header.scss',
-  host: { class: 'fx-flex fx-items-center fx-gap-3 fx-px-3' },
 })
 export class Header {
-  private readonly store = inject(AppStore);
+  private readonly store = injector(AppStore);
   readonly address$ = this.store.select((s) => s.device?.address ?? '');
   readonly conn$ = this.store.select((s) => s.conn);
   readonly relay$ = this.store

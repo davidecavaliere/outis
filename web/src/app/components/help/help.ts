@@ -1,4 +1,5 @@
-import { Component, inject } from '@angular/core';
+import { injector } from '@microphi/di';
+import { Component, css, html } from '@microphi/flux';
 import { AppStore } from '../../store/app.store';
 
 const KEYS: [string, string][] = [
@@ -30,35 +31,21 @@ const MARKS: [string, string, string][] = [
   ['◇', 'o-muted', 'copy of one sent from another of your devices'],
 ];
 
-/** The TUI's F1 overlay. */
+/** The TUI's F1 overlay. A click anywhere, or esc, closes it. */
 @Component({
   selector: 'o-help',
-  template: `
-    <div class="o-panel focused box" role="dialog" aria-modal="true" aria-labelledby="help-title">
-      <span class="o-title" id="help-title">Keys</span>
-      <h2>anywhere</h2>
-      @for (k of keys; track k[0]) {
-        <div class="key"><span class="o-key">{{ k[0] }}</span><span>{{ k[1] }}</span></div>
-      }
-      <h2>contacts list</h2>
-      @for (k of list; track k[0]) {
-        <div class="key"><span class="o-key">{{ k[0] }}</span><span>{{ k[1] }}</span></div>
-      }
-      <h2>delivery</h2>
-      @for (m of marks; track m[0]) {
-        <div class="key"><span [class]="m[1]">{{ m[0] }}</span><span>{{ m[2] }}</span></div>
-      }
-      <button type="button" class="close o-muted" (click)="close()">esc closes</button>
-    </div>
-  `,
-  styles: `
+  style: css`
     :host {
       position: fixed;
+      inset: 0;
+      z-index: 50;
+    }
+    .backdrop {
+      position: absolute;
       inset: 0;
       display: grid;
       place-items: center;
       background: rgb(0 0 0 / 60%);
-      z-index: 50;
       backdrop-filter: blur(2px);
     }
     .box {
@@ -87,10 +74,23 @@ const MARKS: [string, string, string][] = [
       cursor: pointer;
     }
   `,
-  host: { '(click)': 'close()', '(keydown.escape)': 'close()' },
+  template: html`
+    <div class="backdrop" (click)="close()">
+      <div class="o-panel focused box" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <span class="o-title" id="help-title">Keys</span>
+        <h2>anywhere</h2>
+        <div fx-for="k of keys; track k[0]" class="key"><span class="o-key">{{ k[0] }}</span><span>{{ k[1] }}</span></div>
+        <h2>contacts list</h2>
+        <div fx-for="k of list; track k[0]" class="key"><span class="o-key">{{ k[0] }}</span><span>{{ k[1] }}</span></div>
+        <h2>delivery</h2>
+        <div fx-for="m of marks; track m[0]" class="key"><span [className]="m[1]">{{ m[0] }}</span><span>{{ m[2] }}</span></div>
+        <button type="button" class="close o-muted">esc closes</button>
+      </div>
+    </div>
+  `,
 })
 export class Help {
-  private readonly store = inject(AppStore);
+  private readonly store = injector(AppStore);
   readonly keys = KEYS;
   readonly list = LIST;
   readonly marks = MARKS;

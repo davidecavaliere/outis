@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { TestBed } from '@angular/core/testing';
+import { TestBed } from '@microphi/di';
 import { defer, firstValueFrom, Observable, of, Subject } from 'rxjs';
 import { filter } from 'rxjs/operators';
 import { Registry } from '../chain/registry';
@@ -54,22 +54,31 @@ class MemoryHistory extends History {
   }
 }
 
+/** @microphi/di provides classes: one whose `new` hands back `value`. */
+const instance = (value: object) =>
+  class {
+    constructor() {
+      return value;
+    }
+  };
+
 const RELAY = '/ip4/1.2.3.4/udp/4003/webrtc-direct/certhash/uEiA/p2p/12D3KooWR';
 
 function setup(address: string | null = null, listings: string[][] = [[RELAY]]) {
   const engine = new FakeEngine();
   engine.address = address;
   const history = new MemoryHistory();
-  TestBed.configureTestingModule({
+  TestBed.configure({
     providers: [
-      { provide: Engine, useValue: engine },
-      { provide: History, useValue: history },
+      { provide: Engine, useClass: instance(engine) },
+      { provide: History, useClass: instance(history) },
       // Each read of the registry gets the next listing (the last one sticks).
-      { provide: Registry, useValue: { relays: () => defer(() => of(listings.length > 1 ? listings.shift()! : listings[0])) } },
-      { provide: Wallet, useValue: { signFor: (m: (a: string) => string) => of({ account: ME, signature: m(ME) && '0xgood' }) } },
+      { provide: Registry, useClass: instance({ relays: () => defer(() => of(listings.length > 1 ? listings.shift()! : listings[0])) }) },
+      { provide: Wallet, useClass: instance({ signFor: (m: (a: string) => string) => of({ account: ME, signature: m(ME) && '0xgood' }) }) },
+      AppStore,
     ],
   });
-  const store = TestBed.inject(AppStore);
+  const store: AppStore = TestBed.inject(AppStore);
   const state = (when: (s: AppState) => boolean) => firstValueFrom(store.state$.pipe(filter(when)));
   return { engine, history, store, state };
 }
@@ -142,6 +151,20 @@ describe('AppStore', () => {
     const { store, state } = setup(ME);
     store.dispatch('addContact', { address: 'nope', nickname: null });
     expect((await state((s) => !!s.notice)).notice?.text).toBe('not a wallet address');
+  });
+
+  it('answers the prompt open: an address and a nickname, then a rename', async () => {
+    const { store, state } = setup(ME);
+    store.dispatch('boot', 'test');
+    await state((s) => s.phase === 'chat');
+    store.dispatch('openPrompt', 'new');
+    store.dispatch('answer', `  ${BOB}  bob the builder `);
+    const added = await state((s) => !s.prompt && !!s.active);
+    expect(added.conversations[added.active!].contact).toEqual({ address: BOB, nickname: 'bob the builder' });
+    store.dispatch('openPrompt', 'rename');
+    store.dispatch('answer', 'robert');
+    const renamed = await state((s) => !s.prompt && s.conversations[s.active!]?.contact.nickname === 'robert');
+    expect(renamed.prompt).toBeNull();
   });
 });
 

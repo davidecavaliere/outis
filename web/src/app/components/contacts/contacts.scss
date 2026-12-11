@@ -1,4 +1,12 @@
+// The box itself, so its title sits in the same shadow root as the border.
 :host {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+.o-panel {
+  flex: 1;
   display: flex;
   flex-direction: column;
   padding: calc(var(--o-cell) / 2) 0 0;

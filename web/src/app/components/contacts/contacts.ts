@@ -1,49 +1,41 @@
-import { AsyncPipe } from '@angular/common';
-import { Component, inject, input } from '@angular/core';
+import { injector } from '@microphi/di';
+import { Component, html, Input } from '@microphi/flux';
 import { combineLatest, map } from 'rxjs';
-import { NamePipe } from '../../pipes/pipes';
 import { AppStore } from '../../store/app.store';
+import style from './contacts.scss?inline';
 
 /** The contacts list: most recent first, the open one marked ▌. */
 @Component({
   selector: 'o-contacts',
-  imports: [AsyncPipe, NamePipe],
-  template: `
-    <span class="o-title">Contacts</span>
-    <div class="scroll">
-    @if (rows$ | async; as rows) {
-      @if (rows.length) {
-        <ul role="listbox" aria-label="contacts" tabindex="-1">
-          @for (row of rows; track row.key) {
-            <li
-              role="option"
-              [attr.aria-selected]="row.active"
-              [class.active]="row.active"
-              (click)="open(row.key)"
-            >
-              <span class="bar" aria-hidden="true">{{ row.active ? '▌' : ' ' }}</span>
-              <span class="nick">{{ row.contact | name }}</span>
-              @if (row.unread) {
-                <span class="unread" [attr.aria-label]="row.unread + ' unread'">{{ row.unread }}</span>
-              }
-            </li>
-          }
+  style,
+  template: html`
+    <section class="o-panel" [class.focused]="focused">
+      <span class="o-title">Contacts</span>
+      <div class="scroll">
+        <ul fx-if="rows$?.length" role="listbox" aria-label="contacts" tabindex="-1">
+          <li
+            fx-for="row of rows$; track row.key"
+            role="option"
+            [attr.aria-selected]="row.active ? 'true' : 'false'"
+            [class.active]="row.active"
+            (click)="open(row.key)"
+          >
+            <span class="bar" aria-hidden="true">{{ row.active ? '▌' : ' ' }}</span>
+            <span class="nick">{{ row.contact | name }}</span>
+            <span fx-if="row.unread" class="unread" [attr.aria-label]="row.unread + ' unread'">{{ row.unread }}</span>
+          </li>
         </ul>
-      } @else {
-        <p class="empty">
+        <p fx-else class="empty">
           no contacts yet<br />
           <span class="o-key">ctrl+n</span> <span class="o-muted">to add one</span>
         </p>
-      }
-    }
-    </div>
+      </div>
+    </section>
   `,
-  styleUrl: './contacts.scss',
-  host: { class: 'o-panel', '[class.focused]': 'focused()' },
 })
 export class Contacts {
-  private readonly store = inject(AppStore);
-  readonly focused = input(false);
+  private readonly store = injector(AppStore);
+  @Input() focused = false;
   readonly rows$ = combineLatest([
     this.store.select((s) => s.order),
     this.store.select((s) => s.conversations),

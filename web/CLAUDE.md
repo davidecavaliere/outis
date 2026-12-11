@@ -1,64 +1,46 @@
-You are an expert in TypeScript, Angular, and scalable web application development. You write functional, maintainable, performant, and accessible code following Angular and TypeScript best practices.
+# web: the outis PWA
 
-## TypeScript Best Practices
+TypeScript strict, built with Vite. The UI is `@microphi/flux` web components
+(each its own shadow DOM), services come from `@microphi/di`, state lives in
+`@microphi/store`.
 
-- Use strict type checking
-- Prefer type inference when the type is obvious
-- Avoid the `any` type; use `unknown` when type is uncertain
-
-## Angular Best Practices
-
-- Always use standalone components over NgModules
-- Must NOT set `standalone: true` inside Angular decorators. It's the default in Angular v20+.
-- Do NOT set `changeDetection: ChangeDetectionStrategy.OnPush` explicitly. `OnPush` is the default in Angular v22+.
-- Use signals for state management
-- Implement lazy loading for feature routes
-- Do NOT use the `@HostBinding` and `@HostListener` decorators. Put host bindings inside the `host` object of the `@Component` or `@Directive` decorator instead
-- Use `NgOptimizedImage` for all static images.
-  - `NgOptimizedImage` does not work for inline base64 images.
-
-## Accessibility Requirements
-
-- It MUST pass all AXE checks.
-- It MUST follow all WCAG AA minimums, including focus management, color contrast, and ARIA attributes.
-
-## Components
-
-- Keep components small and focused on a single responsibility
-- Use `input()` and `output()` functions instead of decorators
-- Use `model()` for two-way bound properties with `[(prop)]` syntax instead of pairing `input()` with `output()`
-- Use `computed()` for derived state
-- Use `linkedSignal()` for state derived from multiple reactive sources that must stay synchronized
-- Prefer inline templates for small components
-- Prefer Signal Forms (`@angular/forms/signals`) for new forms. They are stable in Angular v22+ and provide signal-based state, type-safe field access, and schema-based validation
-- When not using Signal Forms, prefer Reactive forms instead of Template-driven ones
-- Do NOT use `ngClass`, use `class` bindings instead
-- Do NOT use `ngStyle`, use `style` bindings instead
-- Do NOT import `CommonModule`, import only the directives and pipes the template uses, such as `AsyncPipe` or `DatePipe`
-- When using external templates/styles, use paths relative to the component TS file.
-
-## State Management
-
-This project overrides the generic advice above: state lives in `AppStore`
-(`@microphi/store`), as in the-table.
+## State
 
 - `AppStore` is the single source of truth. Side effects (engine, wallet,
   registry, clipboard) are `@Effect`s; every state change is a pure `@Reduce`.
-- Components read with `store.select(...)` as `readonly x$` and render with the
-  `async` pipe; they act with `store.dispatch(...)`. No Subjects in components.
-- Signals only for purely local UI state (a text field's draft).
+- Components hold `readonly x$ = this.store.select(...)` and the template reads
+  `x$` as its latest value: no subscribe, no async pipe, no cleanup.
+- **Inside an event handler an Observable property is still the Observable.**
+  Never pass `x$` (or `x$.field`) from a template event: dispatch an action and
+  let the store read its own state (see `answer`, `copy('link')`).
+- Plain fields for purely local UI state (a text field's draft).
 - The engine is `Engine` (Rust compiled to WebAssembly, `src/wasm`, built by
-  `scripts/build-wasm.sh`); tests provide a fake.
+  `scripts/build-wasm.sh`); tests provide a fake through `TestBed.configure`.
 
-## Templates
+## Components
 
-- Keep templates simple and avoid complex logic
-- Use native control flow (`@if`, `@for`, `@switch`) instead of `*ngIf`, `*ngFor`, `*ngSwitch`
-- Use the async pipe to handle observables
-- Do not assume globals like (`new Date()`) are available.
+- `injector(Service)` in field initializers; providers are listed in
+  `src/main.ts`'s `@App`, and every component in its `declarations`.
+- Templates: `fx-if` / `fx-else`, `fx-for="x of xs$; track x.id"`,
+  `[prop]`, `[class.x]`, `[attr.x]`, `(event)`, `#ref` + `@ViewChild`.
+  Pipes (`name`, `mark`, `stamp`, `short`) are registered in `pipes.ts`.
+- Declare every field with an initializer (`x: T | undefined = undefined`):
+  only owned properties re-render.
+- Styles are encapsulated: a component's own SCSS is imported with
+  `?inline` into `style`; `src/styles/shared.scss` (fx- utilities, `o-*`
+  roles, `.o-panel`) is adopted into every shadow root; `document.scss` is
+  the page (theme variables, which inherit into components).
+- The build purges `shared.scss` down to the classes `src/**/*.ts` and
+  `index.html` name (PurgeCSS in `vite.config.ts`; `o-*` is safelisted).
+  Write fx- classes out in full: a class assembled at runtime gets purged.
+- A panel's border and its `.o-title` must be in the same shadow root: put
+  `<section class="o-panel">` inside the component, not on its host.
 
-## Services
+## Accessibility
 
-- Design services around a single responsibility
-- Prefer the `@Service` decorator over `@Injectable({providedIn: 'root'})` for new singleton services (Angular v22+)
-- Use the `inject()` function instead of constructor injection
+- It MUST pass all AXE checks and WCAG AA: focus management, contrast, ARIA.
+
+## Checks
+
+`npm test` (vitest), `npm run build` (tsc + Vite + service worker),
+`npm run e2e` (Playwright, two browsers through a real relay).

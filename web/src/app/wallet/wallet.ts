@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Injectable } from '@microphi/di';
 import { defer, from, map, Observable, switchMap } from 'rxjs';
 
 interface Eip1193 {
@@ -6,7 +6,7 @@ interface Eip1193 {
 }
 
 /** An injected EIP-1193 wallet (MetaMask, Rabby, Frame…). */
-@Injectable({ providedIn: 'root' })
+@Injectable()
 export class Wallet {
   private get provider(): Eip1193 | undefined {
     return (globalThis as { ethereum?: Eip1193 }).ethereum;

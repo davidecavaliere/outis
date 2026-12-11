@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Injectable } from '@microphi/di';
 import { defer, from, map, Observable } from 'rxjs';
 import { createPublicClient, hexToBytes, http, type Hex } from 'viem';
 import { environment } from '../../environments/environment';
@@ -60,7 +60,7 @@ export function browserAddrs(listed: readonly Listed[]): string[] {
     .slice(0, MOST_RELAYS);
 }
 
-@Injectable({ providedIn: 'root' })
+@Injectable()
 export class Registry {
   private readonly client = createPublicClient({ transport: http(environment.chainRpc) });
 

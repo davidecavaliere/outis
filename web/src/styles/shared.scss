@@ -1,4 +1,6 @@
-@use 'utopia-core-scss/src/utopia' as utopia;
+// Adopted into every component's shadow root (registerGlobalStyles in
+// main.ts): the fx- utilities and the o- roles the templates use. The custom
+// properties come from document.scss through inheritance.
 // fx- utilities: layout and spacing live in the templates (@microphi/styles).
 // Steps 1-8 climb the Utopia space scale (3xs .. 2xl), as in the-table.
 @use '@microphi/styles/scss/variables' with (
@@ -24,73 +26,10 @@
 @use '@microphi/styles/scss/spacing-v2';
 @use '@microphi/styles/scss/helpers';
 
-:root {
-  @include utopia.generateSpaceScale(
-    (
-      'minWidth': 320,
-      'maxWidth': 1240,
-      'minSize': 13,
-      'maxSize': 15,
-      'positiveSteps': (1.5, 2, 2.5, 3),
-      'negativeSteps': (0.75, 0.5, 0.25),
-      'usePx': true,
-      'prefix': 'fx-',
-    )
-  );
-
-  // The TUI's terminal theme, as a phosphor screen: the same roles (muted,
-  // accent, focus, success, warning, error) the TUI paints with.
-  --o-bg: #030806;
-  --o-surface: #07110d;
-  --o-fg: #c9f5d8;
-  --o-muted: #5b7d68;
-  --o-dim: #2b4135;
-  --o-border: #1f3a2c;
-  --o-accent: #39f3d8;
-  --o-focus: #6bb6ff;
-  --o-success: #3dff86;
-  --o-warning: #ffd34d;
-  --o-error: #ff5468;
-  --o-selection: #0f3d2a;
-  --o-glow: 0 0 6px rgb(61 255 134 / 45%);
-
-  --o-font: 'JetBrains Mono', 'Iosevka', ui-monospace, 'SFMono-Regular', Menlo, monospace;
-  --o-display: 'Major Mono Display', var(--o-font);
-  --o-size: clamp(13px, 0.35vw + 12px, 15px);
-  // One terminal cell: everything lines up on it.
-  --o-cell: 1.45em;
-
-  color-scheme: dark;
-}
-
 *,
 *::before,
 *::after {
   box-sizing: border-box;
-}
-
-html,
-body {
-  height: 100%;
-  margin: 0;
-  background: var(--o-bg);
-  color: var(--o-fg);
-  font: 400 var(--o-size) / var(--o-cell) var(--o-font);
-  font-variant-ligatures: none;
-  -webkit-font-smoothing: antialiased;
-}
-
-// The screen itself: faint scanlines and a vignette, never in the way.
-body::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 100;
-  background:
-    repeating-linear-gradient(to bottom, rgb(0 0 0 / 0%) 0 2px, rgb(0 0 0 / 22%) 2px 3px),
-    radial-gradient(ellipse at center, rgb(0 0 0 / 0%) 60%, rgb(0 0 0 / 55%) 100%);
-  mix-blend-mode: multiply;
 }
 
 ::selection {

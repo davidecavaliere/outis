@@ -1,11 +1,11 @@
-import { Injectable } from '@angular/core';
+import { Injectable } from '@microphi/di';
 import { Conversation } from '../store/state';
 
 /**
  * Contacts and messages, per profile, in `localStorage` next to the device's
  * keys (`outis/<profile>/history.json`). Plain text, as on disk for the TUI.
  */
-@Injectable({ providedIn: 'root' })
+@Injectable()
 export class History {
   load(profile: string): Record<string, Conversation> {
     try {

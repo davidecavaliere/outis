@@ -20,7 +20,7 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: 'npx ng serve --port 4210',
+    command: 'npx vite --port 4210 --strictPort',
     url: 'http://localhost:4210',
     reuseExistingServer: !process.env['CI'],
     timeout: 120_000,

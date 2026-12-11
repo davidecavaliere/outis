@@ -1,9 +1,7 @@
-import { AsyncPipe } from '@angular/common';
-import { Component, inject, signal, viewChild } from '@angular/core';
-import { filter, take } from 'rxjs';
+import { injector } from '@microphi/di';
+import { Component, css, html, OnDestroy, OnInit } from '@microphi/flux';
+import { filter, Subscription, take } from 'rxjs';
 import { keyName } from './keys';
-import { Chat } from './pages/chat/chat';
-import { Onboarding } from './pages/onboarding/onboarding';
 import { AppStore } from './store/app.store';
 
 /**
@@ -12,29 +10,9 @@ import { AppStore } from './store/app.store';
  */
 @Component({
   selector: 'o-root',
-  imports: [AsyncPipe, Chat, Onboarding],
-  template: `
-    @switch (phase$ | async) {
-      @case ('link') {
-        <o-onboarding />
-      }
-      @case ('chat') {
-        <o-chat [zone]="zone()" />
-      }
-      @case ('broken') {
-        <main class="broken o-panel">
-          <span class="o-title">outis</span>
-          <p class="o-error">✗ {{ error$ | async }}</p>
-          <p class="o-muted">Reload to try again.</p>
-        </main>
-      }
-      @default {
-        <p class="boot o-muted" role="status"><span class="o-success">▊</span> starting the engine…</p>
-      }
-    }
-  `,
-  styles: `
+  style: css`
     .boot {
+      margin: 0;
       padding: var(--fx-m);
     }
     .boot span {
@@ -51,32 +29,54 @@ import { AppStore } from './store/app.store';
       }
     }
   `,
-  host: { '(document:keydown)': 'onKey($event)' },
+  template: html`
+    <o-onboarding fx-if="phase$ === 'link'"></o-onboarding>
+    <o-chat fx-if="phase$ === 'chat'" [zone]="zone"></o-chat>
+    <main fx-if="phase$ === 'broken'" class="broken o-panel">
+      <span class="o-title">outis</span>
+      <p class="o-error">✗ {{ error$ }}</p>
+      <p class="o-muted">Reload to try again.</p>
+    </main>
+    <p fx-if="phase$ === 'loading'" class="boot o-muted" role="status">
+      <span class="o-success">▊</span> starting the engine…
+    </p>
+  `,
 })
-export class App {
-  private readonly store = inject(AppStore);
+export class App implements OnInit, OnDestroy {
+  private readonly store = injector(AppStore);
   readonly phase$ = this.store.select((s) => s.phase);
   readonly error$ = this.store.select((s) => s.error);
-  readonly zone = signal<'list' | 'composer'>('composer');
-  private readonly chat = viewChild(Chat);
+  zone: 'list' | 'composer' = 'composer';
   private state = { help: false, prompt: false, chat: false };
+  private readonly subscriptions = new Subscription();
+  private readonly onKey = (event: KeyboardEvent) => this.key(event);
 
-  constructor() {
+  fxOnInit(): void {
     const params = new URLSearchParams(location.search);
     const profile = params.get('profile') ?? 'default';
     // `?relay=` (repeatable) dials those instead of the registry's.
     const relays = params.getAll('relay');
     this.store.dispatch('boot', profile);
-    this.store
-      .select((s) => s.phase === 'chat' && !!s.device?.address)
-      .pipe(filter(Boolean), take(1))
-      .subscribe(() => this.store.dispatch('startEngine', relays));
-    this.store
-      .select((s) => ({ help: s.help, prompt: !!s.prompt, chat: s.phase === 'chat' }))
-      .subscribe((s) => (this.state = s));
+    this.subscriptions.add(
+      this.store
+        .select((s) => s.phase === 'chat' && !!s.device?.address)
+        .pipe(filter(Boolean), take(1))
+        .subscribe(() => this.store.dispatch('startEngine', relays)),
+    );
+    this.subscriptions.add(
+      this.store
+        .select((s) => ({ help: s.help, prompt: !!s.prompt, chat: s.phase === 'chat' }))
+        .subscribe((s) => (this.state = s)),
+    );
+    document.addEventListener('keydown', this.onKey);
   }
 
-  onKey(event: KeyboardEvent): void {
+  fxOnDestroy(): void {
+    document.removeEventListener('keydown', this.onKey);
+    this.subscriptions.unsubscribe();
+  }
+
+  private key(event: KeyboardEvent): void {
     if (!this.state.chat) return;
     const key = keyName(event);
     const run = (action: () => void) => {
@@ -109,7 +109,7 @@ export class App {
       'alt+j': () => d.dispatch('step', 1),
     };
     if (global[key]) return run(global[key]);
-    if (this.zone() !== 'list') return;
+    if (this.zone !== 'list') return;
     const list: Record<string, () => void> = {
       j: () => d.dispatch('step', 1),
       down: () => d.dispatch('step', 1),
@@ -132,13 +132,8 @@ export class App {
     if (list[key]) run(list[key]);
   }
 
+  /** The conversation focuses or blurs its composer when the zone moves. */
   private switchZone(): void {
-    const next = this.zone() === 'list' ? 'composer' : 'list';
-    this.zone.set(next);
-    if (next === 'composer') {
-      this.chat()?.focusComposer();
-    } else {
-      (document.activeElement as HTMLElement | null)?.blur();
-    }
+    this.zone = this.zone === 'list' ? 'composer' : 'list';
   }
 }

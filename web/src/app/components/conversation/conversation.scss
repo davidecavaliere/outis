@@ -1,5 +1,18 @@
 :host {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+.o-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   padding-top: calc(var(--o-cell) / 2);
+}
+
+.scroller {
+  flex: 1;
 }
 
 .scroller {
@@ -94,6 +107,7 @@
     outline: none;
     line-height: var(--o-cell);
     height: var(--o-cell);
+    overflow: hidden;
     caret-color: var(--o-success);
     &::placeholder {
       color: var(--o-muted);

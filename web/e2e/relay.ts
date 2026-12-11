@@ -11,7 +11,7 @@ export const RELAY_FILE = join(tmpdir(), 'outis-e2e-relay.txt');
  * Returns the teardown.
  */
 export default async function startRelay(): Promise<() => void> {
-  const binary = resolve(__dirname, '../../target/debug/outis-relay');
+  const binary = resolve(import.meta.dirname, '../../target/debug/outis-relay');
   const data = mkdtempSync(join(tmpdir(), 'outis-e2e-'));
   const relay = spawn(
     binary,

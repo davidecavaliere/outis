@@ -161,7 +161,7 @@ not release. `scripts/next-version.sh` shows what the next release would be.
 | `outis-chain` | The Sonic contract over RPC: relay registry, credit, charges |
 | `contracts/` | The contract itself (Solidity, Foundry) |
 | `outis-web` | The engine for web pages, through wasm-bindgen |
-| `web/` | The PWA (Angular, `@microphi/store`), on `outis-web` |
+| `web/` | The PWA (`@microphi/flux`, `@microphi/store`), on `outis-web` |
 
 `cargo test --workspace` runs unit tests and in-process end-to-end tests: real
 relays and peers over loopback, covering direct delivery, offline → mailbox →
