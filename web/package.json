@@ -22,6 +22,7 @@
     "viem": "^2.58.10"
   },
   "devDependencies": {
+    "@fullhuman/postcss-purgecss": "^9.1.0",
     "@playwright/test": "^1.65.2",
     "jsdom": "^31.0.0",
     "prettier": "^3.8.1",

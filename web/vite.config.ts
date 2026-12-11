@@ -1,7 +1,26 @@
+import purgeCSSPlugin from '@fullhuman/postcss-purgecss';
+import type { Plugin } from 'postcss';
 import { VitePWA } from 'vite-plugin-pwa';
 import { defineConfig } from 'vitest/config';
 
-export default defineConfig({
+// shared.scss pulls in every @microphi/styles utility; keep only the ones the
+// templates name. The o- roles are also set from strings the scan can miss.
+const purge = purgeCSSPlugin({
+  content: ['index.html', 'src/**/*.ts'],
+  safelist: { standard: [/^o-/] },
+}) as Plugin;
+const purgeShared: Plugin = {
+  postcssPlugin: 'purge-shared',
+  OnceExit(root, helpers) {
+    if (root.source?.input.file?.split('?')[0].endsWith('/styles/shared.scss')) {
+      return purge.OnceExit?.(root, helpers);
+    }
+  },
+};
+
+export default defineConfig(({ command }) => ({
+  // Dev keeps every utility, so a new class works without a restart.
+  css: { postcss: { plugins: command === 'build' ? [purgeShared] : [] } },
   // The port the README and the relay's printed link use.
   server: { port: 4200 },
   build: {
@@ -37,4 +56,4 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.spec.ts'],
   },
-});
+}));

@@ -30,6 +30,9 @@ TypeScript strict, built with Vite. The UI is `@microphi/flux` web components
   `?inline` into `style`; `src/styles/shared.scss` (fx- utilities, `o-*`
   roles, `.o-panel`) is adopted into every shadow root; `document.scss` is
   the page (theme variables, which inherit into components).
+- The build purges `shared.scss` down to the classes `src/**/*.ts` and
+  `index.html` name (PurgeCSS in `vite.config.ts`; `o-*` is safelisted).
+  Write fx- classes out in full: a class assembled at runtime gets purged.
 - A panel's border and its `.o-title` must be in the same shadow root: put
   `<section class="o-panel">` inside the component, not on its host.
 
